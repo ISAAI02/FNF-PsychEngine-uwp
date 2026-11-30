@@ -32,7 +32,16 @@ import flixel.ui.FlxButton as UIButton;
 
 class MobileControlSelectSubState extends MusicBeatSubstate
 {
-	var options:Array<String> = ['Pad-Right', 'Pad-Left', 'Pad-Custom', 'Hitbox', 'V-Slice'];
+	var options:Array<String> = [
+		'Pad-Right',
+		'Pad-Left',
+		'Pad-Custom',
+		'Hitbox',
+		'V-Slice',
+		'Double Thumb Triangle',
+		'Double Thumb Square',
+		'Double Thumb DPad'
+	];
 	var control:MobileControls;
 	var leftArrow:FlxSprite;
 	var rightArrow:FlxSprite;
@@ -111,9 +120,10 @@ class MobileControlSelectSubState extends MusicBeatSubstate
 
 		var exit = new UIButton(0, itemText.y - 25, Language.getPhrase('mobileC_exitandsave', "Exit & Save"), () ->
 		{
-			if (options[curOption].toLowerCase().contains('pad'))
+			var curOptName:String = options[curOption];
+			if ((curOptName == 'Pad-Right' || curOptName == 'Pad-Left' || curOptName == 'Pad-Custom') && control.touchPad != null)
 				control.touchPad.setExtrasDefaultPos();
-			if (options[curOption] == 'Pad-Extra')
+			if (curOptName == 'Pad-Extra')
 			{
 				var nuhuh = new FlxText(0, 0, FlxG.width / 2, Language.getPhrase('pad-extra_save', 'Pad-Extra Is Just A Binding Option\nPlease Select A Different Option To Exit.'));
 				nuhuh.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, FlxTextAlign.CENTER);
@@ -269,15 +279,12 @@ class MobileControlSelectSubState extends MusicBeatSubstate
 		if (curOption >= options.length)
 			curOption = 0;
 
-		switch (curOption)
+		switch (options[curOption])
 		{
-			case 0 | 1 | 3 | 4:
-				reset.visible = false;
-				changeControls();
-			case 2:
+			case 'Pad-Custom':
 				reset.visible = true;
 				changeControls();
-			case 5:
+			case 'Pad-Extra':
 				reset.visible = true;
 				changeControls(0, true);
 				control.touchPad.forEachAlive((button:TouchButton) ->
@@ -286,6 +293,9 @@ class MobileControlSelectSubState extends MusicBeatSubstate
 					if (!ignore.contains(button.tag.toUpperCase()))
 						button.visible = button.active = false;
 				});
+			default:
+				reset.visible = false;
+				changeControls();
 		}
 		updatePosText();
 		setOptionText();
@@ -293,7 +303,10 @@ class MobileControlSelectSubState extends MusicBeatSubstate
 
 	function setOptionText()
 	{
+		itemText.setScale(1.0);
 		itemText.text = options[curOption].replace('-', ' ');
+		if (itemText.width > 640)
+			itemText.setScale(640 / itemText.width);
 		itemText.updateHitbox();
 		itemText.offset.set(0, 15);
 		FlxTween.tween(rightArrow, {x: itemText.x + itemText.width + 10}, 0.1, {ease: FlxEase.quintOut});

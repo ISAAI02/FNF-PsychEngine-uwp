@@ -25,10 +25,38 @@ package mobile.objects;
 import flixel.input.FlxInput;
 import flixel.input.FlxPointer;
 import flixel.input.IFlxInput;
+import flixel.input.touch.FlxTouch;
 import flixel.util.FlxDestroyUtil.IFlxDestroyable;
+import haxe.ds.Map;
 #if mac
 import flixel.input.mouse.FlxMouseButton;
 #end
+
+/**
+ * Tracks active touch IDs across buttons (ported from FunkinCrew/funkin FunkinButton).
+ */
+class TouchButtonTracker
+{
+	public static var buttonsTouchID:Map<Int, Dynamic> = new Map<Int, Dynamic>();
+
+	public static function isPointInPolygon(vertices:Array<Float>, px:Float, py:Float, ox:Float, oy:Float):Bool
+	{
+		var inside:Bool = false;
+		var numPoints:Int = Math.floor(vertices.length / 2);
+		for (i in 0...numPoints)
+		{
+			var nextIdx:Int = (i + 1) % numPoints;
+			var vx1:Float = vertices[i * 2] + ox;
+			var vy1:Float = vertices[i * 2 + 1] + oy;
+			var vx2:Float = vertices[nextIdx * 2] + ox;
+			var vy2:Float = vertices[nextIdx * 2 + 1] + oy;
+
+			if (((vy1 > py) != (vy2 > py)) && (px < (vx1 + ((py - vy1) / (vy2 - vy1)) * (vx2 - vx1))))
+				inside = !inside;
+		}
+		return inside;
+	}
+}
 
 /**
  * A simple button class that calls a function when clicked by the touch.
@@ -122,6 +150,26 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 	 * Defaults to `Math.POSITIVE_INFINITY` (i.e. no limit).
 	 */
 	public var maxInputMovement:Float = Math.POSITIVE_INFINITY;
+
+	/**
+	 * Whether the button should be released when swiping outside its bounds (FunkinButton parity).
+	 */
+	public var limitToBounds:Bool = true;
+
+	/**
+	 * Circular hit radius (> 0 enables circular collision like FunkinButton).
+	 */
+	public var radius:Float = 0.0;
+
+	/**
+	 * Polygon vertices [x1, y1, x2, y2, ...] for triangular/polygonal hitboxes (FunkinButton parity).
+	 */
+	public var polygon:Array<Float> = null;
+
+	/**
+	 * Active touch ID pressing this button.
+	 */
+	var touchID:Int = -1;
 
 	/**
 	 * The properties of this button's `onUp` event (callback function, sound).
@@ -236,6 +284,9 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 
 		currentInput = null;
 		input = null;
+		polygon = null;
+		TouchButtonTracker.buttonsTouchID.remove(touchID);
+		touchID = -1;
 
 		super.destroy();
 	}
@@ -293,12 +344,17 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 	function updateButton():Void
 	{
 		var overlapFound = checkTouchOverlap();
+		var curTouch:FlxTouch = (touchID >= 0) ? FlxG.touches.getByID(touchID) : null;
+		var touchReleased:Bool = (touchID < 0 || curTouch == null || curTouch.justReleased);
 
-		if (currentInput != null && currentInput.justReleased && overlapFound)
+		if (((currentInput != null && currentInput.justReleased) || (!limitToBounds && touchReleased)) && overlapFound)
 			onUpHandler();
 
 		if (status != TouchButton.NORMAL && (!overlapFound || (currentInput != null && currentInput.justReleased)))
-			onOutHandler();
+		{
+			if (limitToBounds || (!limitToBounds && touchReleased))
+				onOutHandler();
+		}
 	}
 
 	function checkTouchOverlap():Bool
@@ -309,18 +365,39 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 		{
 			#if mac
 			var button = FlxMouseButton.getByID(FlxMouseButtonID.LEFT);
-			if (checkInput(FlxG.mouse, button, button.justPressedPosition, camera))
+			if (checkInput(FlxG.mouse, button, button.justPressedPosition, camera, -1))
+				overlap = true;
 			#else
 			for (touch in FlxG.touches.list)
-				if (checkInput(touch, touch, touch.justPressedPosition, camera))
+				if (checkInput(touch, touch, touch.justPressedPosition, camera, touch.touchPointID))
+					overlap = true;
 			#end
-			overlap = true;
 		}
 
 		return overlap;
 	}
 
-	function checkInput(pointer:FlxPointer, input:IFlxInput, justPressedPosition:FlxPoint, camera:FlxCamera):Bool
+	function checkPointHit(worldPos:FlxPoint, camera:FlxCamera):Bool
+	{
+		if (polygon != null && polygon.length >= 6 && (polygon.length % 2) == 0)
+		{
+			return TouchButtonTracker.isPointInPolygon(polygon, worldPos.x, worldPos.y, x, y);
+		}
+		else if (radius > 0.0)
+		{
+			var cam:FlxCamera = (camera != null) ? camera : FlxG.camera;
+			var xPos:Float = worldPos.x - cam.scroll.x;
+			var yPos:Float = worldPos.y - cam.scroll.y;
+			var scrX:Float = x - (cam.scroll.x * scrollFactor.x);
+			var scrY:Float = y - (cam.scroll.y * scrollFactor.y);
+			var dx:Float = xPos - (scrX + (width * 0.5));
+			var dy:Float = yPos - (scrY + (height * 0.5));
+			return Math.sqrt((dx * dx) + (dy * dy)) <= radius;
+		}
+		return overlapsPoint(worldPos, true, camera);
+	}
+
+	function checkInput(pointer:FlxPointer, input:IFlxInput, justPressedPosition:FlxPoint, camera:FlxCamera, ptrTouchID:Int):Bool
 	{
 		if (maxInputMovement != Math.POSITIVE_INFINITY
 			&& justPressedPosition.distanceTo(pointer.getScreenPosition(FlxPoint.weak())) > maxInputMovement
@@ -328,10 +405,25 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 		{
 			currentInput = null;
 		}
-		else if (overlapsPoint(pointer.getWorldPosition(camera, _point), true, camera))
+		else
 		{
-			updateStatus(input);
-			return true;
+			pointer.getWorldPosition(camera, _point);
+			if (checkPointHit(_point, camera))
+			{
+				if (ptrTouchID >= 0)
+				{
+					touchID = ptrTouchID;
+					if (TouchButtonTracker.buttonsTouchID.exists(touchID))
+					{
+						var prevBtn:Dynamic = TouchButtonTracker.buttonsTouchID.get(touchID);
+						if (prevBtn != null && prevBtn != this && prevBtn.limitToBounds == false)
+							prevBtn.onOutHandler();
+					}
+					TouchButtonTracker.buttonsTouchID.set(touchID, this);
+				}
+				updateStatus(input);
+				return true;
+			}
 		}
 
 		return false;
@@ -351,9 +443,16 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 		{
 			// Allow 'swiping' to press a button (dragging it over the button while pressed)
 			if (allowSwiping && input.pressed)
+			{
+				currentInput = input;
 				onDownHandler();
+			}
 			else
 				onOverHandler();
+		}
+		else if (input.pressed)
+		{
+			currentInput = input;
 		}
 	}
 
@@ -391,6 +490,8 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 	{
 		status = TouchButton.NORMAL;
 		input.release();
+		TouchButtonTracker.buttonsTouchID.remove(touchID);
+		touchID = -1;
 		currentInput = null;
 		onUp.fire(); // Order matters here, because onUp.fire() could cause a state change and destroy this object.
 	}
@@ -417,10 +518,12 @@ class TypedTouchButton<T:FlxSprite> extends FlxSprite implements IFlxInput
 	/**
 	 * Internal function that handles the onOut event.
 	 */
-	function onOutHandler():Void
+	public function onOutHandler():Void
 	{
 		status = TouchButton.NORMAL;
 		input.release();
+		TouchButtonTracker.buttonsTouchID.remove(touchID);
+		touchID = -1;
 		onOut.fire(); // Order matters here, because onOut.fire() could cause a state change and destroy this object.
 	}
 

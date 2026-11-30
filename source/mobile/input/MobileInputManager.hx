@@ -35,6 +35,7 @@ class MobileInputManager extends FlxTypedSpriteGroup<TouchButton>
 	 * A map to keep track of all the buttons using it's ID
 	 */
 	public var trackedButtons:Map<MobileInputID, TouchButton> = new Map<MobileInputID, TouchButton>();
+	public var trackedButtonsList:Map<MobileInputID, Array<TouchButton>> = new Map<MobileInputID, Array<TouchButton>>();
 
 	public function new()
 	{
@@ -177,18 +178,51 @@ class MobileInputManager extends FlxTypedSpriteGroup<TouchButton>
 
 	function checkStatusUnsafe(button:MobileInputID, state:ButtonsStates = JUST_PRESSED):Bool
 	{
+		var list:Array<TouchButton> = trackedButtonsList.get(button);
+		if (list != null && list.length > 1)
+		{
+			switch (state)
+			{
+				case RELEASED:
+					for (btn in list)
+						if (btn != null && !btn.released)
+							return false;
+					return true;
+				case JUST_RELEASED:
+					for (btn in list)
+						if (btn != null && btn.justReleased)
+							return true;
+					return false;
+				case PRESSED:
+					for (btn in list)
+						if (btn != null && btn.pressed)
+							return true;
+					return false;
+				case JUST_PRESSED:
+					for (btn in list)
+						if (btn != null && btn.justPressed)
+							return true;
+					return false;
+			}
+		}
+
+		var single:TouchButton = trackedButtons.get(button);
+		if (single == null)
+			return false;
+
 		return switch (state)
 		{
-			case RELEASED: trackedButtons.get(button).released;
-			case JUST_RELEASED: trackedButtons.get(button).justReleased;
-			case PRESSED: trackedButtons.get(button).pressed;
-			case JUST_PRESSED: trackedButtons.get(button).justPressed;
+			case RELEASED: single.released;
+			case JUST_RELEASED: single.justReleased;
+			case PRESSED: single.pressed;
+			case JUST_PRESSED: single.justPressed;
 		}
 	}
 
 	public function updateTrackedButtons()
 	{
 		trackedButtons.clear();
+		trackedButtonsList.clear();
 		forEachExists(function(button:TouchButton)
 		{
 			if (button.IDs != null)
@@ -196,9 +230,16 @@ class MobileInputManager extends FlxTypedSpriteGroup<TouchButton>
 				for (id in button.IDs)
 				{
 					if (!trackedButtons.exists(id))
-					{
 						trackedButtons.set(id, button);
+
+					var list:Array<TouchButton> = trackedButtonsList.get(id);
+					if (list == null)
+					{
+						list = [];
+						trackedButtonsList.set(id, list);
 					}
+					if (!list.contains(button))
+						list.push(button);
 				}
 			}
 		});

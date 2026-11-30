@@ -37,19 +37,7 @@ class MobileControls extends FlxTypedSpriteGroup<MobileInputManager>
 	{
 		super();
 		MobileData.forcedMode = forceType;
-		switch (MobileData.mode)
-		{
-			case 0: // RIGHT_FULL
-				initControler(0, extra);
-			case 1: // LEFT_FULL
-				initControler(1, extra);
-			case 2: // CUSTOM
-				initControler(2, extra);
-			case 3: // HITBOX
-				initControler(3, extra);
-			case 4: // V-SLICE
-				initControler(4, extra);
-		}
+		initControler(MobileData.mode, extra);
 		alpha = ClientPrefs.data.controlsAlpha;
 	}
 
@@ -73,11 +61,23 @@ class MobileControls extends FlxTypedSpriteGroup<MobileInputManager>
 				touchPad = MobileData.setButtonsColors(touchPad);
 				add(touchPad);
 			case 3:
-				hitbox = new Hitbox(extraAction);
+				hitbox = new Hitbox(extraAction, false, 0);
 				hitbox = MobileData.setButtonsColors(hitbox);
 				add(hitbox);
 			case 4:
-				hitbox = new Hitbox(extraAction, true);
+				hitbox = new Hitbox(extraAction, true, 1);
+				hitbox = MobileData.setButtonsColors(hitbox);
+				add(hitbox);
+			case 5:
+				hitbox = new Hitbox(extraAction, false, 2);
+				hitbox = MobileData.setButtonsColors(hitbox);
+				add(hitbox);
+			case 6:
+				hitbox = new Hitbox(extraAction, false, 3);
+				hitbox = MobileData.setButtonsColors(hitbox);
+				add(hitbox);
+			case 7:
+				hitbox = new Hitbox(extraAction, false, 4);
 				hitbox = MobileData.setButtonsColors(hitbox);
 				add(hitbox);
 		}

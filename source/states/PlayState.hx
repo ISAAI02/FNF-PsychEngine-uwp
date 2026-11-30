@@ -1643,7 +1643,8 @@ class PlayState extends MusicBeatState
 			{
 				if (player == 1)
 				{
-					var plrScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 1.1) : 0.77;
+					var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
+					var plrScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * vsliceScaleMult) : (0.7 * vsliceScaleMult);
 					babyArrow.scale.set(plrScale, plrScale);
 					babyArrow.updateHitbox();
 					babyArrow.x = vslicePlayerX[i % 4];
@@ -3018,7 +3019,8 @@ class PlayState extends MusicBeatState
 
 		var buttonCode:Int = (button.IDs[0].toString().startsWith('NOTE')) ? button.IDs[0] : button.IDs[1];
 		callOnScripts('onButtonReleasePre', [buttonCode]);
-		if(buttonCode > -1) keyReleased(buttonCode);
+		if (buttonCode > -1 && (buttonCode >= keysArray.length || !controls.pressed(keysArray[buttonCode])))
+			keyReleased(buttonCode);
 		callOnScripts('onButtonRelease', [buttonCode]);
 	}
 
@@ -3887,7 +3889,8 @@ class PlayState extends MusicBeatState
 			return;
 
 		var normalScale:Float = PlayState.isPixelStage ? PlayState.daPixelZoom : 0.7;
-		var vslicePlrScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 1.1) : 0.77;
+		var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
+		var vslicePlrScale:Float = normalScale * vsliceScaleMult;
 		var noteDownScroll:Bool = (isVSliceMode && !daNote.mustPress) ? false : ClientPrefs.data.downScroll;
 
 		if (!daNote.mustPress)
@@ -3955,7 +3958,7 @@ class PlayState extends MusicBeatState
 		if (newMode < 0)
 		{
 			#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
-			addTextToDebug('setMobileControlsMode: Invalid mode "$modeInput" (use 0-4 or Pad-Right, Pad-Left, Pad-Custom, Hitbox, V-Slice)', FlxColor.RED);
+			addTextToDebug('setMobileControlsMode: Invalid mode "$modeInput" (use 0-7 or Pad-Right, Pad-Left, Pad-Custom, Hitbox, V-Slice, Double-Thumb-Triangle, Double-Thumb-Square, Double-Thumb-DPad)', FlxColor.RED);
 			#end
 			return false;
 		}
@@ -4028,7 +4031,8 @@ class PlayState extends MusicBeatState
 
 		// Update StrumLines if already spawned
 		var normalScale:Float = PlayState.isPixelStage ? PlayState.daPixelZoom : 0.7;
-		var vslicePlrScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 1.1) : 0.77;
+		var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
+		var vslicePlrScale:Float = normalScale * vsliceScaleMult;
 		var vsliceOppScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 0.4) : 0.28;
 		var strumLineX:Float = ClientPrefs.data.middleScroll ? STRUM_X_MIDDLESCROLL : STRUM_X;
 		var strumLineY:Float = ClientPrefs.data.downScroll ? (FlxG.height - 150) : 50;

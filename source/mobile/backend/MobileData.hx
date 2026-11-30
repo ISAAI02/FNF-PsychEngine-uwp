@@ -38,7 +38,7 @@ class MobileData
 	public static var dpadModes:Map<String, TouchButtonsData> = new Map();
 	public static var extraActions:Map<String, ExtraActions> = new Map();
 
-	public static inline var MAX_MODE:Int = 4;
+	public static inline var MAX_MODE:Int = 7;
 	public static var mode(get, set):Int;
 	public static var forcedMode:Null<Int>;
 	public static var save:FlxSave;
@@ -111,6 +111,13 @@ class MobileData
 			data = ClientPrefs.data;
 		else
 			data = ClientPrefs.defaultData;
+
+		if (Std.isOfType(buttonsInstance, Hitbox))
+		{
+			var hb:Hitbox = cast buttonsInstance;
+			hb.applyButtonColors(data.arrowRGB);
+			return buttonsInstance;
+		}
 
 		for (i => button in [
 			buttonsInstance.buttonLeft,
@@ -220,10 +227,16 @@ class MobileData
 					return 1;
 				case 'pad-custom' | 'custom' | 'dpad-custom':
 					return 2;
-				case 'hitbox' | 'hit-box':
+				case 'hitbox' | 'hit-box' | 'four-lanes' | 'fourlanes':
 					return 3;
 				case 'v-slice' | 'vslice' | 'v-siled' | 'vsiled' | 'v-slied' | 'vslied' | 'fnf-mobile' | 'arrows':
 					return 4;
+				case 'double-thumb-triangle' | 'thumb-triangle' | 'triangle':
+					return 5;
+				case 'double-thumb-square' | 'thumb-square' | 'square':
+					return 6;
+				case 'double-thumb-dpad' | 'thumb-dpad' | 'double-dpad':
+					return 7;
 			}
 		}
 
@@ -240,6 +253,9 @@ class MobileData
 			case 2: 'pad-custom';
 			case 3: 'hitbox';
 			case 4: 'v-slice';
+			case 5: 'double-thumb-triangle';
+			case 6: 'double-thumb-square';
+			case 7: 'double-thumb-dpad';
 			default: 'none';
 		};
 	}

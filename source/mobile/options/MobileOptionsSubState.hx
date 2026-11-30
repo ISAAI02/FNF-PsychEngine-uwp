@@ -30,7 +30,7 @@ import options.Option;
 class MobileOptionsSubState extends BaseOptionsMenu
 {
 	final exControlTypes:Array<String> = ["NONE", "SINGLE", "DOUBLE"];
-	final hintOptions:Array<String> = ["No Gradient", "No Gradient (Old)", "Gradient", "Hitbox Line", "Hidden"];
+	final hintOptions:Array<String> = ["Gradient", "Gradient (Box)", "No Gradient", "No Gradient (Old)", "Hitbox Line", "Hidden"];
 	final hapticsModes:Array<String> = ["All", "Notes Only", "None"];
 	var option:Option;
 
@@ -38,6 +38,17 @@ class MobileOptionsSubState extends BaseOptionsMenu
 	{
 		title = 'Mobile Options';
 		rpcTitle = 'Mobile Options Menu'; // for Discord Rich Presence, fuck it
+
+		option = new Option('Bluetooth Delay',
+			'Configure automatic Bluetooth audio latency compensation, manual offset adjustment, and hitsound muting.',
+			'', BUTTON);
+		option.onChange = () ->
+		{
+			removeTouchPad();
+			persistentUpdate = false;
+			openSubState(new BluetoothDelaySubState());
+		};
+		addOption(option);
 
 		option = new Option('Extra Controls', 'Select how many extra buttons you prefer to have?\nThey can be used for mechanics with LUA or HScript.',
 			'extraButtons', STRING, exControlTypes);
@@ -101,17 +112,6 @@ class MobileOptionsSubState extends BaseOptionsMenu
 		option.changeValue = 0.1;
 		option.decimals = 1;
 		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.7, 0.8, true);
-		addOption(option);
-
-		option = new Option('Bluetooth Delay',
-			'Configure automatic Bluetooth audio latency compensation, manual offset adjustment, and hitsound muting.',
-			'', BUTTON);
-		option.onChange = () ->
-		{
-			removeTouchPad();
-			persistentUpdate = false;
-			openSubState(new BluetoothDelaySubState());
-		};
 		addOption(option);
 
 		super();
