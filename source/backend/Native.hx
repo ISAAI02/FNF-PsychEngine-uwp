@@ -6,7 +6,7 @@ import lime.system.System;
 
 import flixel.util.FlxColor;
 
-#if (cpp && windows)
+#if (cpp && windows && !winrt)
 @:buildXml('
 <target id="haxe">
 	<lib name="dwmapi.lib" if="windows"/>
@@ -64,7 +64,7 @@ class Native
 
 	public static function registerDPIAware():Void
 	{
-		#if (cpp && windows)
+		#if (cpp && windows && !winrt)
 		// DPI Scaling fix for windows 
 		// this shouldn't be needed for other systems
 		// Credit to YoshiCrafter29 for finding this function
@@ -89,7 +89,7 @@ class Native
 		if (fixedScaling) return;
 		fixedScaling = true;
 
-		#if (cpp && windows)
+		#if (cpp && windows && !winrt)
 		final display:Null<Display> = System.getDisplay(0);
 		if (display != null)
 		{

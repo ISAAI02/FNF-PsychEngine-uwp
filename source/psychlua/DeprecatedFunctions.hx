@@ -1,3 +1,4 @@
+#if LUA_ALLOWED
 package psychlua;
 
 //
@@ -159,3 +160,4 @@ class DeprecatedFunctions
 		});
 	}
 }
+#end

@@ -1,0 +1,132 @@
+name: Xbox Series UWP Build & Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  HAXE_VERSION: 4.3.6
+
+jobs:
+  build-uwp-xbox:
+    name: UWP x64 (Xbox Series X|S)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Visual Studio UWP C++ Store Tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -property installationPath) | Select-Object -First 1
+          Write-Host "Visual Studio Path: $vsPath"
+          $storeLibs = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\lib\x64\store" -ErrorAction SilentlyContinue
+          if (-not $storeLibs) {
+            Write-Host "Installing Visual Studio C++ UWP tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              "modify",
+              "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Component.UWP.VC.Tools",
+              "--add", "Microsoft.VisualStudio.ComponentGroup.UWP.VC",
+              "--quiet",
+              "--norestart"
+            ) -Wait -PassThru
+            Write-Host "VS Installer exited with code $($proc.ExitCode)"
+          } else {
+            Write-Host "Found UWP C++ Store libraries: $($storeLibs.FullName -join ', ')"
+          }
+
+      - name: Setup Haxe ${{ env.HAXE_VERSION }}
+        uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Configure Haxelib Directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\haxelib" | Out-Null
+          haxelib setup "C:\haxelib"
+
+      - name: Cache Haxelib & Rebuilt WinRT64 Static Libraries
+        uses: actions/cache@v4
+        with:
+          path: C:\haxelib
+          key: uwp-haxelib-winrt64-v1-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
+
+      - name: Install Haxelibs & Patch UWP Toolchain
+        shell: cmd
+        run: call setup\windows-uwp.bat
+
+      - name: Build Lime Static Library for WinRT64 (Xbox Series UWP)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $limePathRaw = (& haxelib path lime) | Where-Object { $_ -and -not $_.StartsWith("-") -and (Test-Path $_) } | Select-Object -First 1
+          $limeRoot = $limePathRaw
+          while ($limeRoot -and -not (Test-Path (Join-Path $limeRoot "haxelib.json"))) {
+            $limeRoot = Split-Path $limeRoot -Parent
+          }
+          $winrtNdllLib = Join-Path $limeRoot "ndll\WinRT64\liblime-19.lib"
+          $winrtLibDir = Join-Path $limeRoot "lib\WinRT64"
+
+          if (-not (Test-Path $winrtNdllLib)) {
+            Write-Host "Building liblime-19.lib for WinRT64..."
+            Push-Location (Join-Path $limeRoot "project")
+            & haxelib run hxcpp Build.xml -Dwinrt -DHXCPP_M64 -Dstatic_link
+            if ($LASTEXITCODE -ne 0) { throw "Failed building Lime WinRT64 static library" }
+            Pop-Location
+          } else {
+            Write-Host "Using cached $winrtNdllLib"
+          }
+
+          if (-not (Test-Path $winrtNdllLib)) {
+            throw "Expected static library not found at $winrtNdllLib"
+          }
+
+          New-Item -ItemType Directory -Force -Path $winrtLibDir | Out-Null
+          Copy-Item -Force (Join-Path $limeRoot "ndll\WinRT64\*") $winrtLibDir
+          Write-Host "Verified WinRT64 static libraries in both ndll/WinRT64 and lib/WinRT64"
+
+      - name: Compile Psych Engine UWP (WinRT64)
+        shell: pwsh
+        run: |
+          & haxelib run lime build windows -winrt -static -64 -release -D winrt
+          if ($LASTEXITCODE -ne 0) { throw "Lime UWP build failed with code $LASTEXITCODE" }
+
+      - name: Package & Sign Xbox Series UWP (.appx + Credentials)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\package-uwp.ps1"
+
+      - name: Upload Xbox Series UWP Package Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PsychEngine-UWP-XboxSeries-x64
+          path: export/uwp-xbox/**
+          if-no-files-found: error
+
+      - name: Publish Dev Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Xbox Series UWP Build (${{ github.sha }})"
+          tag_name: "uwp-${{ github.run_number }}"
+          prerelease: true
+          body: |
+            ## FNF: Psych Engine 1.0.4 — UWP Edition (Xbox Series X|S & Windows 10/11)
+            - **Paquete principal para Xbox Dev Mode**: `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`
+            - **Dependencia Xbox Device Portal**: `Microsoft.VCLibs.x64.14.00.appx`
+            - **Credenciales de firma**: `PsychEngineUWP_Key.pfx` / `PsychEngineUWP_Key.cer` (Password: `psychengine`)
+          files: |
+            export/uwp-xbox/FNF-PsychEngine-UWP_1.0.4.0_x64.appx
+            export/uwp-xbox/Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx
+            export/uwp-xbox/PsychEngineUWP_Key.cer
+            export/uwp-xbox/PsychEngineUWP_Key.pfx
+            export/uwp-xbox/CREDENTIALS.md

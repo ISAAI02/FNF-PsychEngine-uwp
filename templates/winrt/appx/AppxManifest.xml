@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  IgnorableNamespaces="uap mp">
+
+  <Identity
+    Name="ShadowMario.PsychEngineUWP"
+    Publisher="CN=PsychEngineUWP"
+    Version="1.0.4.0"
+    ProcessorArchitecture="x64" />
+
+  <mp:PhoneIdentity
+    PhoneProductId="8f62a914-7c43-49b0-9f51-6e02c4104ef0"
+    PhonePublisherId="00000000-0000-0000-0000-000000000000" />
+
+  <Properties>
+    <DisplayName>FNF: Psych Engine UWP</DisplayName>
+    <PublisherDisplayName>PsychEngineUWP</PublisherDisplayName>
+    <Logo>assetspkg\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+    <PackageDependency Name="Microsoft.VCLibs.140.00" MinVersion="14.0.24217.0" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="PsychEngineUWP.exe" EntryPoint="ShadowMario.PsychEngineUWP.App">
+      <uap:VisualElements
+        DisplayName="FNF: Psych Engine UWP"
+        Square150x150Logo="assetspkg\Square150x150Logo.png"
+        Square44x44Logo="assetspkg\Square44x44Logo.png"
+        Description="Friday Night Funkin' - Psych Engine 1.0.4 UWP Edition for Xbox Series X|S and Windows"
+        BackgroundColor="#160B26">
+        <uap:DefaultTile
+          Wide310x150Logo="assetspkg\Wide310x150Logo.png"
+          Square71x71Logo="assetspkg\Square71x71Logo.png"
+          Square310x310Logo="assetspkg\Square310x310Logo.png">
+          <uap:ShowNameOnTiles>
+            <uap:ShowOn Tile="square150x150Logo" />
+            <uap:ShowOn Tile="wide310x150Logo" />
+            <uap:ShowOn Tile="square310x310Logo" />
+          </uap:ShowNameOnTiles>
+        </uap:DefaultTile>
+        <uap:SplashScreen Image="assetspkg\SplashScreen.png" BackgroundColor="#160B26" />
+        <uap:InitialRotationPreference>
+          <uap:Rotation Preference="landscape" />
+          <uap:Rotation Preference="landscapeFlipped" />
+        </uap:InitialRotationPreference>
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+  </Capabilities>
+</Package>

@@ -119,7 +119,7 @@ class Controls
 			|| touchPadJustReleased(mobileBinds[key]) == true;
 	}
 
-	public var controllerMode:Bool = false;
+	public var controllerMode:Bool = #if winrt true #else false #end;
 	private function _myGamepadJustPressed(keys:Array<FlxGamepadInputID>):Bool
 	{
 		if(keys != null)
@@ -237,16 +237,20 @@ class Controls
 	@:noCompletion
 	private function get_requestedMobileC():IMobileControls
 	{
-		return requestedInstance.mobileControls;
+		return requestedInstance != null ? requestedInstance.mobileControls : null;
 	}
 
 	@:noCompletion
 	private function get_mobileC():Bool
 	{
+		#if !mobile
+		return false;
+		#else
 		if (ClientPrefs.data.controlsAlpha >= 0.1)
 			return true;
 		else
 			return false;
+		#end
 	}
 
 	// IGNORE THESE/ karim: no.

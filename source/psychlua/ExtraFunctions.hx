@@ -1,3 +1,4 @@
+#if LUA_ALLOWED
 package psychlua;
 
 import flixel.util.FlxSave;
@@ -310,3 +311,4 @@ class ExtraFunctions
 		});
 	}
 }
+#end

@@ -1,3 +1,4 @@
+#if LUA_ALLOWED
 package psychlua;
 
 import Type.ValueType;
@@ -327,3 +328,4 @@ class ReflectionFunctions
 		return funcToRun != null ? Reflect.callMethod(obj, funcToRun, args) : null;
 	}
 }
+#end

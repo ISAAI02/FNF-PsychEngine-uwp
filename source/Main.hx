@@ -40,12 +40,12 @@ class Main extends Sprite
 		initialState: TitleState, // initial game state
 		framerate: 60, // default framerate
 		skipSplash: true, // if the default flixel splash screen should be skipped
-		startFullscreen: false // if the game should start at fullscreen mode
+		startFullscreen: #if winrt true #else false #end // start fullscreen on Xbox Series / UWP
 	};
 
 	public static var fpsVar:FPSCounter;
 
-	public static final platform:String = #if mobile "Phones" #else "PCs" #end;
+	public static final platform:String = #if winrt "Xbox / UWP" #elseif mobile "Phones" #else "PCs" #end;
 
 	// You can pretty much ignore everything from here on - your code should go in your states.
 
@@ -70,7 +70,7 @@ class Main extends Sprite
 		#end
 		backend.CrashHandler.init();
 
-		#if (cpp && windows)
+		#if (cpp && windows && !winrt)
 		backend.Native.fixScaling();
 		#end
 
@@ -176,6 +176,9 @@ class Main extends Sprite
 		#if html5
 		FlxG.autoPause = false;
 		FlxG.mouse.visible = false;
+		#elseif winrt
+		FlxG.autoPause = false;
+		FlxG.mouse.visible = false;
 		#end
 
 		FlxG.fixedTimestep = false;
@@ -190,7 +193,7 @@ class Main extends Sprite
 		DiscordClient.prepare();
 		#end
 		
-		#if desktop FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, toggleFullScreen); #end
+		#if (desktop && !winrt) FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, toggleFullScreen); #end
 
 		#if mobile
 		#if android FlxG.android.preventDefaultKeys = [BACK]; #end

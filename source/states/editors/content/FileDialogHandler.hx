@@ -190,7 +190,7 @@ class FileReferenceCustom extends FileReference
 		__data = null;
 		__path = null;
 
-		#if desktop
+		#if (desktop && !winrt)
 		var filter = null;
 
 		if (typeFilter != null)

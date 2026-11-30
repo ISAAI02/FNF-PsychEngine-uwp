@@ -29,6 +29,9 @@ class ALSoftConfig
 
 	public static function init():Void
 	{
+		#if winrt
+		return;
+		#else
 		var origin:String = #if android System.applicationStorageDirectory #elseif hl Sys.getCwd() #else Sys.programPath() #end;
 
 		var configPath:String = Path.directory(Path.withoutExtension(origin));
@@ -47,6 +50,7 @@ class ALSoftConfig
 
 		#if !android
 		Sys.putEnv("ALSOFT_CONF", configPath);
+		#end
 		#end
 	}
 	#end

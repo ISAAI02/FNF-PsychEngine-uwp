@@ -13,7 +13,7 @@ class OptionsState extends MusicBeatState
 		'Visuals',
 		'Gameplay'
 		#if TRANSLATIONS_ALLOWED , 'Language' #end
-		,'Mobile Options'
+		#if mobile , 'Mobile Options' #end
 	];
 	private var grpOptions:FlxTypedGroup<Alphabet>;
 	private static var curSelected:Int = 0;
@@ -39,8 +39,10 @@ class OptionsState extends MusicBeatState
 				openSubState(new options.GameplaySettingsSubState());
 			case 'Adjust Delay and Combo':
 				MusicBeatState.switchState(new options.NoteOffsetState());
+			#if mobile
 			case 'Mobile Options':
 				openSubState(new mobile.options.MobileOptionsSubState());
+			#end
 			case 'Language':
 				openSubState(new options.LanguageSubState());
 		}
@@ -120,11 +122,13 @@ class OptionsState extends MusicBeatState
 			if (controls.UI_DOWN_P)
 				changeSelection(1);
 			
+			#if mobile
 			if (touchPad.buttonC.justPressed || FlxG.keys.justPressed.CONTROL && controls.mobileC)
 			{
 				persistentUpdate = false;
 				openSubState(new mobile.substates.MobileControlSelectSubState());
 			}
+			#end
 
 			if (controls.BACK)
 			{

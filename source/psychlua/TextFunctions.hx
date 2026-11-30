@@ -1,3 +1,4 @@
+#if LUA_ALLOWED
 package psychlua;
 
 class TextFunctions
@@ -201,3 +202,4 @@ class TextFunctions
 		});
 	}
 }
+#end

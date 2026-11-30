@@ -82,6 +82,15 @@ class TouchPad extends MobileInputManager implements IMobileControls
 	{
 		super();
 
+		#if !mobile
+		alpha = 0;
+		visible = false;
+		active = false;
+		scrollFactor.set();
+		instance = this;
+		return;
+		#end
+
 		if (!MobileData.dpadModes.iterator().hasNext() || !MobileData.actionModes.iterator().hasNext())
 			MobileData.init();
 
@@ -248,7 +257,11 @@ class TouchPad extends MobileInputManager implements IMobileControls
 
 	override function set_alpha(Value):Float
 	{
+		#if !mobile
+		return super.set_alpha(0);
+		#else
 		forEachAlive((button:TouchButton) -> button.parentAlpha = Value);
 		return super.set_alpha(Value);
+		#end
 	}
 }

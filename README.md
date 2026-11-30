@@ -1,128 +1,86 @@
-![PsychionalEngineLogo](docs/img/PsychEngineMobileLogoTweak.png)
+# FNF: Psych Engine 1.0.4 — UWP Edition (Xbox Series X|S & Windows 10/11)
 
-Engine originally used on [Mind Games Mod](https://gamebanana.com/mods/301107), intended to be a fix for the vanilla version's many issues while keeping the casual play aspect of it. Also aiming to be an easier alternative to newbie coders.
+Versión portada de **Psych Engine 1.0.4** a **Universal Windows Platform (UWP x64)** enfocada en ser directamente jugable en **Xbox Series X|S (Modo Desarrollador / Dev Mode)** y Windows 10/11 UWP.
 
-## Customization:
+---
 
-If you wish to disable things like *Lua Scripts* or *Video Cutscenes*, you can refer to the `Project.xml` file.
+## Características de esta versión UWP (Xbox Series)
 
-Inside `Project.xml`, you will find several variables to customize Psych Engine to your liking.
+- **Compilación nativa C++ UWP (`WinRT64` + AppContainer)**: Usa `hxcpp` con `/ZW /MD -APPCONTAINER`, `WindowsApp.lib`, `xinputuap.lib`, audio de baja latencia mediante **MojoAL + WASAPI WinRT**, y gráficos acelerados por hardware DirectX 11 mediante **Microsoft ANGLE (`libEGL.dll` / `libGLESv2.dll`)**.
+- **Optimizado para Xbox Series X|S**:
+  - Resolución completa 1080p/4K sin escalado forzado del 200% ni bordes de overscan (`TrySetDisableLayoutScaling(true)` y `UseCoreWindow`).
+  - Prevención de cierre accidental al presionar el botón **B** del mando de Xbox (`SDL_WINRT_HANDLE_BACK_BUTTON=1`).
+  - Controles de mando Xbox preconfigurados de fábrica y accesos rápidos en menús (`X` para escuchar canción en Freeplay, `Y` para Gameplay Changers, `LB/RB` para desplazamiento rápido, `View` para reiniciar puntuación).
+  - Juego base completo incluido (*Tutorial*, *Weeks 1–7* y *Weekend 1*).
+- **Módulos incompatibles con UWP retirados / desactivados**:
+  - Eliminada la interfaz táctil móvil en pantalla, JNI de Android y opciones exclusivas de móvil.
+  - Desactivados `linc_luajit` (JIT bloqueado por hipervisor en Xbox UWP), `hxvlc` (DLLs Win32 de escritorio), `hxdiscord_rpc` (pipes Win32) y escritura en carpeta de instalación de solo lectura (los guardados y logs usan `ApplicationData.Current.LocalFolder`).
+- **Credenciales de firma incluidas**: Certificados listos en [`certs/`](certs/CREDENTIALS.md).
 
-To start you off, disabling *Video Cutscenes* should be simple, simply delete the line `"VIDEOS_ALLOWED"` or comment it out by wrapping the line in XML-like comments, like this: `<!-- YOUR_LINE_HERE -->`
+---
 
-Same goes for *Lua Scripts*, comment out or delete the line with `LUA_ALLOWED`, this and other customization options are all available within the `Project.xml` file.
+## Credenciales de Firma UWP Incluidas
 
-## Softcoding (.lua/.hx)
-For this you can head over to [the wiki](https://shadowmario.github.io/psychengine.lua)
+| Parámetro | Valor |
+| :--- | :--- |
+| **Package Identity** | `ShadowMario.PsychEngineUWP` |
+| **Publisher** | `CN=PsychEngineUWP` |
+| **Certificado PFX** | `certs/PsychEngineUWP_Key.pfx` |
+| **Certificado Público CER** | `certs/PsychEngineUWP_Key.cer` |
+| **Contraseña PFX** | `psychengine` |
 
-There you can learn how to use the 212 PlayState funcions in your mod!
+---
 
-## Mobile Credits:
-* Homura - Head Porter of Psych Engine Mobile.
-* Karim - Second Porter of Psych Engine Mobile.
-* Moxie - Helper of Psych Engine Mobile.
+## Instalación en Xbox Series X|S (Dev Mode)
 
-## Credits:
-* Shadow Mario - Main Programmer and Head of Psych Engine.
-* Riveren - Main Artist/Animator of Psych Engine.
+1. Descarga de **Releases** (o de **Actions -> Artifacts**):
+   - `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`
+   - `Microsoft.VCLibs.x64.14.00.appx`
+2. Activa **Xbox Dev Mode** en tu consola y abre **Xbox Device Portal** desde tu PC/navegador (`https://<IP-DE-TU-XBOX>:11443`).
+3. En **My games & apps**, haz clic en **Add**, sube `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`, haz clic en **Next** y añade la dependencia `Microsoft.VCLibs.x64.14.00.appx`.
+4. Una vez instalado, abre el menú (`...`) del juego en el Device Portal -> **View details** y cambia **App type** de `App` a **`Game`** para habilitar toda la potencia de CPU/GPU de Xbox Series X|S.
 
-### Psych Special Thanks
-* bbpanzu - Ex-Team Member (Programmer).
-* crowplexus - HScript Iris, Input System v3, and Other PRs.
-* Kamizeta - Creator of Pessy, Psych Engine's mascot.
-* MaxNeton - Loading Screen Easter Egg Artist/Animator.
-* Keoiki - Note Splash Animations and Latin Alphabet.
-* SqirraRNG - Crash Handler and Base code for Chart Editor's Waveform.
-* EliteMasterEric - Runtime Shaders support and Other PRs.
-* MAJigsaw77 - .MP4 Video Loader Library (hxvlc).
-* iFlicky - Composer of Psync, Tea Time and some sound effects.
-* KadeDev - Fixed some issues on Chart Editor and Other PRs.
-* superpowers04 - LUA JIT Fork.
-* CheemsAndFriends - Creator of FlxAnimate.
-* Ezhalt - Pessy's Easter Egg Jingle.
-* MaliciousBunny - Video for the Final Update.
+---
 
-***
+## Controles Predeterminados en Xbox Series X|S
 
-# Features
+| Acción | Botones en Mando Xbox |
+| :--- | :--- |
+| **Notas (Izquierda / Abajo / Arriba / Derecha)** | `D-Pad` o `X / A / Y / B` *(personalizable en Options -> Controls)* |
+| **Aceptar / Confirmar** | `A` o `Menu (Start)` |
+| **Atrás / Cancelar** | `B` |
+| **Pausa** | `Menu (Start)` |
+| **Escuchar canción (Freeplay)** | `X` |
+| **Gameplay Changers (Story / Freeplay)** | `Y` (Freeplay) / `X` (Story Mode) |
+| **Reiniciar Score** | `View (Back)` |
+| **Scroll rápido en Freeplay** | Mantener `LB` o `RB` |
 
-## Attractive animated dialogue boxes:
+---
 
-![Animated Dialogue Boxes](docs/img/dialogue.gif)
+## Compilación desde Código Fuente (Windows)
 
-## New Main Menu
-* A brand new menu that makes your experience even better!
-![Main Menu](docs/img/MainMenu.png)
+Requisitos: **Haxe 4.3.6**, **Visual Studio 2022** con carga de trabajo *Desarrollo de la Plataforma universal de Windows (C++ UWP tools)* y **Windows 10/11 SDK**.
 
-## Mod Support
-* Probably one of the main points of this engine, you can code in .lua files outside of the source code, making your own weeks without even messing with the source!
-* Comes with a Mod Organizing/Disabling Menu.
-![Mod Support](docs/img/ModsMenu.png)
+```bat
+:: 1. Instalar librerías y aplicar parches UWP/Xbox
+call setup\windows-uwp.bat
 
+:: 2. Compilar librería estática nativa WinRT64 de Lime (primera vez)
+haxelib run lime rebuild windows -winrt -static -64 -release
 
-## Atleast one change to every week:
-### Week 1:
-  * New Dad Left sing sprite
-  * Unused stage lights are now used
-  * Dad Battle has a spotlight effect for the breakdown
-### Week 2:
-  * Both BF and Skid & Pump does "Hey!" animations
-  * Thunders does a quick light flash and zooms the camera in slightly
-  * Added a quick transition/cutscene to Monster
-### Week 3:
-  * BF does "Hey!" during Philly Nice
-  * Blammed has a cool new colors flash during that sick part of the song
-### Week 4:
-  * Better hair physics for Mom/Boyfriend (Maybe even slightly better than Week 7's :eyes:)
-  * Henchmen die during all songs. Yeah :(
-### Week 5:
-  * Bottom Boppers and GF does "Hey!" animations during Cocoa and Eggnog
-  * On Winter Horrorland, GF bops her head slower in some parts of the song.
-### Week 6:
-  * On Thorns, the HUD is hidden during the cutscene
-  * Also there's the Background girls being spooky during the "Hey!" parts of the Instrumental
+:: 3. Compilar Psych Engine UWP
+haxelib run lime build windows -winrt -static -64 -release -D winrt
 
-## Cool new Chart Editor changes and countless bug fixes
-![Chart Editor](docs/img/chart.png)
-* You can now chart "Event" notes, which are bookmarks that trigger specific actions that usually were hardcoded on the vanilla version of the game.
-* Your song's BPM can now have decimal values
-* You can manually adjust a Note's strum time if you're really going for milisecond precision
-* You can change a note's type on the Editor, it comes with five example types:
-  * Alt Animation: Forces an alt animation to play, useful for songs like Ugh/Stress
-  * Hey: Forces a "Hey" animation instead of the base Sing animation, if Boyfriend hits this note, Girlfriend will do a "Hey!" too.
-  * Hurt Notes: If Boyfriend hits this note, he plays a miss animation and loses some health.
-  * GF Sing: Rather than the character hitting the note and singing, Girlfriend sings instead.
-  * No Animation: Character just hits the note, no animation plays.
+:: 4. Empaquetar y firmar el .appx para Xbox Series
+powershell -NoProfile -ExecutionPolicy Bypass -File setup\package-uwp.ps1
+```
 
-## Multiple editors to assist you in making your own Mod
-![Master Editor Menu](docs/img/editors.png)
-* Working both for Source code modding and Downloaded builds!
+El paquete firmado quedará en `export\uwp-xbox\FNF-PsychEngine-UWP_1.0.4.0_x64.appx`.
 
-## Story mode menu rework:
-![Story Mode Menu](docs/img/storymode.png)
-* Added a different BG to every song (less Tutorial)
-* All menu characters are now in individual spritesheets, makes modding it easier.
+---
 
-## Credits menu
-![Credits Menu](docs/img/credits.png)
-* You can add a head icon, name, description and a Redirect link for when the player presses Enter while the item is currently selected.
+## Créditos
 
-## Awards/Achievements
-* The engine comes with 16 example achievements that you can mess with and learn how it works (Check Achievements.hx and search for "checkForAchievement" on PlayState.hx)
-![Achievements](docs/img/Achievements.png)
-
-## Options menu:
-* You can change Note colors, Delay and Combo Offset, Controls and Preferences there.
- * On Preferences you can toggle Downscroll, Middlescroll, Anti-Aliasing, Framerate, Low Quality, Note Splashes, Flashing Lights, etc.
-![Options](docs/img/Options.png)
-
-## Other gameplay features:
-* When the enemy hits a note, their strum note also glows.
-* Lag doesn't impact the camera movement and player icon scaling anymore.
-* Some stuff based on Week 7's changes has been put in (Background colors on Freeplay, Note splashes)
-* You can reset your Score on Freeplay/Story Mode by pressing Reset button.
-* You can listen to a song or adjust Scroll Speed/Damage taken/etc. on Freeplay by pressing Space.
-* You can enable "Combo Stacking" in Gameplay Options. This causes the combo sprites to just be one sprite with an animation rather than sprites spawning each note hit.
-
-
-#### Psych Engine by ShadowMario, Friday Night Funkin' by ninjamuffin99
+* **Shadow Mario** & **Riveren** — Psych Engine.
+* **Funkin' Crew** (`ninjamuffin99`, `PhantomArcade`, `kawaisprite`, `evilsk8r`) — Friday Night Funkin'.
+* Basado en el código previo de Psych Engine 1.0.4 Mobile y adaptado a UWP / Xbox Series X|S.

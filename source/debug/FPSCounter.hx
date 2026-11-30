@@ -46,10 +46,14 @@ class FPSCounter extends TextField
 		super();
 
 		#if !officialBuild
+		#if winrt
+		os = '\nOS: Xbox / Windows UWP' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end;
+		#else
 		if (LimeSystem.platformName == LimeSystem.platformVersion || LimeSystem.platformVersion == null)
 			os = '\nOS: ${LimeSystem.platformName}' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end;
 		else
 			os = '\nOS: ${LimeSystem.platformName}' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end + ' - ${LimeSystem.platformVersion}';
+		#end
 		#end
 
 		positionFPS(x, y);

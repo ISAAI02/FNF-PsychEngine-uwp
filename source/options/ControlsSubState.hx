@@ -76,8 +76,10 @@ class ControlsSubState extends MusicBeatSubstate
 		options.push([true]);
 		options.push([true, defaultKey]);
 
+		onKeyboardMode = !Controls.instance.controllerMode;
+
 		bg = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
-		bg.color = keyboardColor;
+		bg.color = onKeyboardMode ? keyboardColor : gamepadColor;
 		bg.antialiasing = ClientPrefs.data.antialiasing;
 		bg.screenCenter();
 		add(bg);
@@ -106,9 +108,10 @@ class ControlsSubState extends MusicBeatSubstate
 		controllerSpr.antialiasing = ClientPrefs.data.antialiasing;
 		controllerSpr.animation.add('keyboard', [0], 1, false);
 		controllerSpr.animation.add('gamepad', [1], 1, false);
+		controllerSpr.animation.play(onKeyboardMode ? 'keyboard' : 'gamepad', true);
 		add(controllerSpr);
 
-		var text:Alphabet = new Alphabet(60, 90, 'CTRL', false);
+		var text:Alphabet = new Alphabet(60, 90, onKeyboardMode ? 'CTRL' : 'LB/RB', false);
 		text.alignment = CENTERED;
 		text.setScale(0.4);
 		add(text);

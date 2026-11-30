@@ -9,9 +9,12 @@ import lime.utils.Assets as LimeAssets;
 class CoolUtil
 {
 	public static function checkForUpdates(url:String = null):String {
-		if (url == null || url.length == 0)
-			url = "https://raw.githubusercontent.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/main/gitVersion.txt";
 		var version:String = states.MainMenuState.psychEngineVersion.trim();
+		#if winrt
+		return version;
+		#else
+		if (url == null || url.length == 0)
+			url = "https://raw.githubusercontent.com/ISAAI02/FNF-PsychEngine-uwp/main/gitVersion.txt";
 		if(ClientPrefs.data.checkForUpdates) {
 			trace('checking for updates...');
 			var http = new haxe.Http(url);
@@ -49,6 +52,7 @@ class CoolUtil
 			}
 		}
 		return version;
+		#end
 	}
 	inline public static function quantize(f:Float, snap:Float){
 		// changed so this actually works lol
@@ -165,7 +169,7 @@ class CoolUtil
 	}
 
 	inline public static function openFolder(folder:String, absolute:Bool = false) {
-		#if sys
+		#if (sys && !winrt)
 			if(!absolute) folder =  Sys.getCwd() + '$folder';
 
 			folder = folder.replace('/', '\\');

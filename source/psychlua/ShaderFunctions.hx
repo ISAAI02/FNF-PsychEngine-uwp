@@ -1,3 +1,4 @@
+#if LUA_ALLOWED
 package psychlua;
 
 #if (!flash && sys)
@@ -282,3 +283,4 @@ class ShaderFunctions
 	}
 	#end
 }
+#end

@@ -1,0 +1,119 @@
+$ErrorActionPreference = "Stop"
+
+function Get-HaxelibPath([string]$libName) {
+    $raw = (& haxelib path $libName) 2>&1
+    foreach ($line in $raw) {
+        $trimmed = "$line".Trim()
+        if ($trimmed -and -not $trimmed.StartsWith("-") -and (Test-Path $trimmed)) {
+            # haxelib path returns library src or root; walk up to root containing haxelib.json
+            $cur = $trimmed
+            while ($cur -and -not (Test-Path (Join-Path $cur "haxelib.json"))) {
+                $parent = Split-Path $cur -Parent
+                if ($parent -eq $cur) { break }
+                $cur = $parent
+            }
+            if (Test-Path (Join-Path $cur "haxelib.json")) {
+                return $cur
+            }
+            return $trimmed
+        }
+    }
+    throw "Could not locate haxelib path for '$libName'"
+}
+
+$limeRoot = Get-HaxelibPath "lime"
+$hxcppRoot = Get-HaxelibPath "hxcpp"
+
+Write-Host "Lime root : $limeRoot"
+Write-Host "HXCPP root: $hxcppRoot"
+
+# 1. Patch Lime SDL WinRT config: replace removed XAudio2 driver with WASAPI
+$sdlWinrtCfg = Join-Path $limeRoot "project\lib\sdl\include\configs\winrt\SDL_config.h"
+if (Test-Path $sdlWinrtCfg) {
+    $cfgText = [System.IO.File]::ReadAllText($sdlWinrtCfg)
+    if ($cfgText -match "SDL_AUDIO_DRIVER_XAUDIO2") {
+        $cfgText = $cfgText -replace "#define\s+SDL_AUDIO_DRIVER_XAUDIO2\s+1", "#define SDL_AUDIO_DRIVER_WASAPI`t1"
+        [System.IO.File]::WriteAllText($sdlWinrtCfg, $cfgText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWinrtCfg -> enabled SDL_AUDIO_DRIVER_WASAPI"
+    }
+}
+
+# 2. Patch Lime SDL files.xml: compile SDL_wasapi.c alongside SDL_wasapi_winrt.cpp on winrt
+$sdlFilesXml = Join-Path $limeRoot "project\lib\sdl\files.xml"
+if (Test-Path $sdlFilesXml) {
+    $filesText = [System.IO.File]::ReadAllText($sdlFilesXml)
+    $targetLine = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/audio/wasapi/SDL_wasapi_winrt.cpp" />'
+    $wasapiCore = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/audio/wasapi/SDL_wasapi.c" />'
+    if ($filesText.Contains($targetLine) -and -not ($filesText -match 'SDL_wasapi\.c"\s*/>\s*\r?\n\s*<file name="\$\{NATIVE_TOOLKIT_PATH\}/sdl/src/audio/wasapi/SDL_wasapi_winrt\.cpp"')) {
+        $filesText = $filesText.Replace($targetLine, "$wasapiCore`r`n            $targetLine")
+        [System.IO.File]::WriteAllText($sdlFilesXml, $filesText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlFilesXml -> added SDL_wasapi.c to winrt section"
+    }
+}
+
+# 3. Patch Lime Build.xml: link xinputuap.lib instead of desktop Xinput.lib on winrt (required on Xbox Series X|S)
+$limeBuildXml = Join-Path $limeRoot "project\Build.xml"
+if (Test-Path $limeBuildXml) {
+    $buildText = [System.IO.File]::ReadAllText($limeBuildXml)
+    if ($buildText.Contains('<lib name="Xinput.lib" if="winrt" />')) {
+        $buildText = $buildText.Replace('<lib name="Xinput.lib" if="winrt" />', '<lib name="xinputuap.lib" if="winrt" />')
+        [System.IO.File]::WriteAllText($limeBuildXml, $buildText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $limeBuildXml -> switched Xinput.lib to xinputuap.lib"
+    }
+}
+
+# 4. Patch HXCPP msvc-toolchain.xml:
+#    - Ensure /ZW uses /MD dynamic UWP CRT
+#    - Link WindowsApp.lib instead of desktop user32.lib/kernel32.lib so Xbox Series OS loads API sets cleanly
+$msvcToolchain = Join-Path $hxcppRoot "toolchain\msvc-toolchain.xml"
+if (Test-Path $msvcToolchain) {
+    $tcText = [System.IO.File]::ReadAllText($msvcToolchain)
+    $modified = $false
+
+    if ($tcText.Contains('<set name="ABI" value="-ZW" unless="ABI" />')) {
+        $tcText = $tcText.Replace('<set name="ABI" value="-ZW" unless="ABI" />', '<set name="ABI" value="-ZW -MD" unless="ABI" />')
+        $modified = $true
+    }
+
+    # Replace user32.lib inside <linker id="exe" exe="link.exe" if="winrt">
+    $winrtLinkerPattern = '(<linker id="exe" exe="link\.exe" if="winrt">[\s\S]*?)<flag value="user32\.lib"/>'
+    if ($tcText -match $winrtLinkerPattern) {
+        $uwpLinkerFlags = @(
+            '<flag value="WindowsApp.lib"/>',
+            '  <flag value="-NODEFAULTLIB:kernel32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:user32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:gdi32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:winspool.lib"/>',
+            '  <flag value="-NODEFAULTLIB:comdlg32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:advapi32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:shell32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:ole32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:oleaut32.lib"/>',
+            '  <flag value="-NODEFAULTLIB:uuid.lib"/>'
+        ) -join "`r`n"
+        $tcText = [regex]::Replace($tcText, $winrtLinkerPattern, "`$1$uwpLinkerFlags")
+        $modified = $true
+    }
+
+    if ($modified) {
+        [System.IO.File]::WriteAllText($msvcToolchain, $tcText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $msvcToolchain -> configured UWP /ZW -MD & WindowsApp.lib Xbox linker"
+    }
+}
+
+# 5. Patch HXCPP msvc-winrt64-setup.bat so VS2022 always resolves platform.winmd and Windows.winmd
+$winrtSetupBat = Join-Path $hxcppRoot "toolchain\msvc-winrt64-setup.bat"
+if (Test-Path $winrtSetupBat) {
+    $batText = [System.IO.File]::ReadAllText($winrtSetupBat)
+    if (-not $batText.Contains("UnionMetadata")) {
+        $oldLibPath = '@set "LIBPATH=%VCTOOLSINSTALLDIR%lib\x86\store\references;!LIBPATH!"'
+        $newLibPath = '@set "LIBPATH=%VCTOOLSINSTALLDIR%lib\x64\store\references;%VCTOOLSINSTALLDIR%lib\x86\store\references;%WindowsSdkDir%UnionMetadata\%WindowsSDKVersion%;%WindowsSdkDir%UnionMetadata;!LIBPATH!"'
+        if ($batText.Contains($oldLibPath)) {
+            $batText = $batText.Replace($oldLibPath, $newLibPath)
+            [System.IO.File]::WriteAllText($winrtSetupBat, $batText, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "[Patched] $winrtSetupBat -> added x64 store references & UnionMetadata to LIBPATH"
+        }
+    }
+}
+
+Write-Host "UWP / Xbox Series toolchain patching complete!"
