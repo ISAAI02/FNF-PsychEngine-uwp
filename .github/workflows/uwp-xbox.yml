@@ -79,9 +79,16 @@ jobs:
           if (-not (Test-Path $winrtNdllLib)) {
             Write-Host "Building liblime-19.lib for WinRT64..."
             Push-Location (Join-Path $limeRoot "project")
-            & haxelib run hxcpp Build.xml -Dwinrt -DHXCPP_M64 -Dstatic_link
-            if ($LASTEXITCODE -ne 0) { throw "Failed building Lime WinRT64 static library" }
+            $logFile = Join-Path $env:RUNNER_TEMP "lime_winrt64_build.log"
+            & cmd /c "haxelib run hxcpp Build.xml -Dwinrt -DHXCPP_M64 -Dstatic_link 2>&1" | Tee-Object -FilePath $logFile
+            $exitCode = $LASTEXITCODE
             Pop-Location
+            if ($exitCode -ne 0) {
+              Get-Content $logFile | Select-String -Pattern "error |Error:|fatal |LNK" | Select-Object -First 15 | ForEach-Object {
+                Write-Host "::error::$($_.Line)"
+              }
+              throw "Failed building Lime WinRT64 static library (exit $exitCode)"
+            }
           } else {
             Write-Host "Using cached $winrtNdllLib"
           }
@@ -97,8 +104,15 @@ jobs:
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh
         run: |
-          & haxelib run lime build windows -winrt -static -64 -release -D winrt
-          if ($LASTEXITCODE -ne 0) { throw "Lime UWP build failed with code $LASTEXITCODE" }
+          $logFile = Join-Path $env:RUNNER_TEMP "psych_uwp_build.log"
+          & cmd /c "haxelib run lime build windows -winrt -static -64 -release -D winrt 2>&1" | Tee-Object -FilePath $logFile
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            Get-Content $logFile | Select-String -Pattern "\.hx:|error |Error:|fatal |LNK" | Select-Object -Last 20 | ForEach-Object {
+              Write-Host "::error::$($_.Line)"
+            }
+            throw "Lime UWP build failed with code $exitCode"
+          }
 
       - name: Package & Sign Xbox Series UWP (.appx + Credentials)
         shell: pwsh

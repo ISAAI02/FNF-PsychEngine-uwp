@@ -5,7 +5,6 @@ function Get-HaxelibPath([string]$libName) {
     foreach ($line in $raw) {
         $trimmed = "$line".Trim()
         if ($trimmed -and -not $trimmed.StartsWith("-") -and (Test-Path $trimmed)) {
-            # haxelib path returns library src or root; walk up to root containing haxelib.json
             $cur = $trimmed
             while ($cur -and -not (Test-Path (Join-Path $cur "haxelib.json"))) {
                 $parent = Split-Path $cur -Parent
@@ -51,7 +50,7 @@ if (Test-Path $sdlFilesXml) {
     }
 }
 
-# 3. Patch Lime Build.xml: link xinputuap.lib instead of desktop Xinput.lib on winrt (required on Xbox Series X|S)
+# 3. Patch Lime Build.xml: link xinputuap.lib instead of desktop Xinput.lib on winrt
 $limeBuildXml = Join-Path $limeRoot "project\Build.xml"
 if (Test-Path $limeBuildXml) {
     $buildText = [System.IO.File]::ReadAllText($limeBuildXml)
@@ -62,7 +61,126 @@ if (Test-Path $limeBuildXml) {
     }
 }
 
-# 4. Patch HXCPP msvc-toolchain.xml:
+# 4. Patch Lime src/system/Locale.cpp: replace banned Win32 GetLocaleInfoA with UWP GetLocaleInfoEx
+$localeCpp = Join-Path $limeRoot "project\src\system\Locale.cpp"
+if (Test-Path $localeCpp) {
+    $locContent = @'
+#include <system/Locale.h>
+
+#if defined(HX_WINDOWS)
+#include <windows.h>
+#elif defined(HX_LINUX)
+#include <stdlib.h>
+#include <string.h>
+#include <clocale>
+#endif
+
+namespace lime {
+
+	std::string* Locale::GetSystemLocale () {
+
+		#if defined(HX_WINRT)
+
+		WCHAR langW[16] = {0};
+		WCHAR ctryW[16] = {0};
+		char language[16] = {0};
+		char country[16] = {0};
+
+		if (GetLocaleInfoEx (LOCALE_NAME_USER_DEFAULT, LOCALE_SISO639LANGNAME, langW, 16) > 0) {
+			WideCharToMultiByte (CP_UTF8, 0, langW, -1, language, sizeof(language), NULL, NULL);
+		} else {
+			language[0] = 'e'; language[1] = 'n'; language[2] = 0;
+		}
+
+		if (GetLocaleInfoEx (LOCALE_NAME_USER_DEFAULT, LOCALE_SISO3166CTRYNAME, ctryW, 16) > 0) {
+			WideCharToMultiByte (CP_UTF8, 0, ctryW, -1, country, sizeof(country), NULL, NULL);
+		} else {
+			country[0] = 'U'; country[1] = 'S'; country[2] = 0;
+		}
+
+		return new std::string (std::string (language) + "_" + std::string (country));
+
+		#elif defined(HX_WINDOWS)
+
+		char language[5] = {0};
+		char country[5] = {0};
+
+		GetLocaleInfoA (LOCALE_USER_DEFAULT, LOCALE_SISO639LANGNAME, language, sizeof (language) / sizeof (char));
+		GetLocaleInfoA (LOCALE_USER_DEFAULT, LOCALE_SISO3166CTRYNAME, country, sizeof (country) / sizeof (char));
+
+		std::string* locale = new std::string (std::string (language) + "_" + std::string (country));
+		return locale;
+
+		#elif defined(HX_LINUX)
+
+		const char* locale = getenv ("LANG");
+		if (!locale) { locale = setlocale (LC_ALL, ""); }
+		if (locale) { return new std::string (locale); }
+		return 0;
+
+		#else
+
+		return 0;
+
+		#endif
+
+	}
+
+}
+'@
+    [System.IO.File]::WriteAllText($localeCpp, $locContent, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "[Patched] $localeCpp -> replaced GetLocaleInfoA with UWP GetLocaleInfoEx"
+}
+
+# 5. Patch Lime src/system/System.cpp: guard desktop WMI headers (<wbemidl.h>, <comutil.h>, wbemuuid.lib) out of HX_WINRT
+$systemCpp = Join-Path $limeRoot "project\src\system\System.cpp"
+if (Test-Path $systemCpp) {
+    $sysText = [System.IO.File]::ReadAllText($systemCpp)
+    if ($sysText.StartsWith("#ifdef HX_WINDOWS")) {
+        $oldHeader = @"
+#ifdef HX_WINDOWS
+#define _WIN32_DCOM
+#include <iostream>
+#include <wbemidl.h>
+#include <comutil.h>
+#pragma comment(lib, "wbemuuid.lib")
+#include <Windows.h>
+#endif
+"@
+        $newHeader = @"
+#if defined(HX_WINDOWS) && !defined(HX_WINRT)
+#define _WIN32_DCOM
+#include <iostream>
+#include <wbemidl.h>
+#include <comutil.h>
+#pragma comment(lib, "wbemuuid.lib")
+#include <Windows.h>
+#elif defined(HX_WINRT)
+#include <Windows.h>
+#endif
+"@
+        $sysText = $sysText -replace "^#ifdef HX_WINDOWS[\s\S]*?#include <Windows\.h>\r?\n#endif", $newHeader
+        [System.IO.File]::WriteAllText($systemCpp, $sysText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $systemCpp -> guarded desktop WMI headers out of HX_WINRT"
+    }
+}
+
+# 6. Patch Lime src/backend/sdl/SDLSystem.cpp:
+#    - Guard <shlobj.h> on !HX_WINRT
+#    - Use ApplicationData::Current->LocalFolder instead of restricted HomeGroup/DocumentsLibrary on Xbox
+#    - Route FILE_HANDLE through SDL_RWops on HX_WINRT so packaged UWP assets load reliably on Xbox Series
+$sdlSystemCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLSystem.cpp"
+if (Test-Path $sdlSystemCpp) {
+    $sdlSysText = [System.IO.File]::ReadAllText($sdlSystemCpp)
+    $sdlSysText = $sdlSysText.Replace("#include <shlobj.h>", "#ifndef HX_WINRT`r`n#include <shlobj.h>`r`n#endif")
+    $sdlSysText = $sdlSysText.Replace("Windows::Storage::KnownFolders::HomeGroup", "Windows::Storage::ApplicationData::Current->LocalFolder")
+    $sdlSysText = $sdlSysText.Replace("Windows::Storage::KnownFolders::DocumentsLibrary", "Windows::Storage::ApplicationData::Current->LocalFolder")
+    $sdlSysText = $sdlSysText.Replace("#ifndef HX_WINDOWS", "#if !defined(HX_WINDOWS) || defined(HX_WINRT)")
+    [System.IO.File]::WriteAllText($sdlSystemCpp, $sdlSysText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "[Patched] $sdlSystemCpp -> Xbox LocalFolder & SDL_RWops asset I/O enabled for HX_WINRT"
+}
+
+# 7. Patch HXCPP msvc-toolchain.xml:
 #    - Ensure /ZW uses /MD dynamic UWP CRT
 #    - Link WindowsApp.lib instead of desktop user32.lib/kernel32.lib so Xbox Series OS loads API sets cleanly
 $msvcToolchain = Join-Path $hxcppRoot "toolchain\msvc-toolchain.xml"
@@ -75,7 +193,6 @@ if (Test-Path $msvcToolchain) {
         $modified = $true
     }
 
-    # Replace user32.lib inside <linker id="exe" exe="link.exe" if="winrt">
     $winrtLinkerPattern = '(<linker id="exe" exe="link\.exe" if="winrt">[\s\S]*?)<flag value="user32\.lib"/>'
     if ($tcText -match $winrtLinkerPattern) {
         $uwpLinkerFlags = @(
@@ -101,7 +218,7 @@ if (Test-Path $msvcToolchain) {
     }
 }
 
-# 5. Patch HXCPP msvc-winrt64-setup.bat so VS2022 always resolves platform.winmd and Windows.winmd
+# 8. Patch HXCPP msvc-winrt64-setup.bat so VS2022 always resolves platform.winmd and Windows.winmd
 $winrtSetupBat = Join-Path $hxcppRoot "toolchain\msvc-winrt64-setup.bat"
 if (Test-Path $winrtSetupBat) {
     $batText = [System.IO.File]::ReadAllText($winrtSetupBat)
