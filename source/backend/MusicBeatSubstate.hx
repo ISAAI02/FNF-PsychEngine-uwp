@@ -68,15 +68,9 @@ class MusicBeatSubstate extends FlxSubState
 			case 2: // CUSTOM
 				mobileControls = MobileData.getTouchPadCustom(new TouchPad('RIGHT_FULL', 'NONE', extraMode));
 			case 3: // HITBOX (Four Lanes)
-				mobileControls = new Hitbox(extraMode, false, 0);
+				mobileControls = new Hitbox(extraMode, false);
 			case 4: // V-SLICE (Arrows)
-				mobileControls = new Hitbox(extraMode, true, 1);
-			case 5: // DOUBLE THUMB TRIANGLE
-				mobileControls = new Hitbox(extraMode, false, 2);
-			case 6: // DOUBLE THUMB SQUARE
-				mobileControls = new Hitbox(extraMode, false, 3);
-			case 7: // DOUBLE THUMB DPAD
-				mobileControls = new Hitbox(extraMode, false, 4);
+				mobileControls = new Hitbox(extraMode, true);
 		}
 
 		mobileControls.instance = MobileData.setButtonsColors(mobileControls.instance);

@@ -38,7 +38,7 @@ class MobileData
 	public static var dpadModes:Map<String, TouchButtonsData> = new Map();
 	public static var extraActions:Map<String, ExtraActions> = new Map();
 
-	public static inline var MAX_MODE:Int = 7;
+	public static inline var MAX_MODE:Int = 4;
 	public static var mode(get, set):Int;
 	public static var forcedMode:Null<Int>;
 	public static var save:FlxSave;
@@ -231,12 +231,6 @@ class MobileData
 					return 3;
 				case 'v-slice' | 'vslice' | 'v-siled' | 'vsiled' | 'v-slied' | 'vslied' | 'fnf-mobile' | 'arrows':
 					return 4;
-				case 'double-thumb-triangle' | 'thumb-triangle' | 'triangle':
-					return 5;
-				case 'double-thumb-square' | 'thumb-square' | 'square':
-					return 6;
-				case 'double-thumb-dpad' | 'thumb-dpad' | 'double-dpad':
-					return 7;
 			}
 		}
 
@@ -253,9 +247,6 @@ class MobileData
 			case 2: 'pad-custom';
 			case 3: 'hitbox';
 			case 4: 'v-slice';
-			case 5: 'double-thumb-triangle';
-			case 6: 'double-thumb-square';
-			case 7: 'double-thumb-dpad';
 			default: 'none';
 		};
 	}
@@ -272,7 +263,7 @@ class MobileData
 		if (forcedMode != null)
 			return forcedMode;
 
-		if (save.data.mobileControlsMode == null)
+		if (save.data.mobileControlsMode == null || save.data.mobileControlsMode > MAX_MODE || save.data.mobileControlsMode < 0)
 		{
 			save.data.mobileControlsMode = 3;
 			save.flush();

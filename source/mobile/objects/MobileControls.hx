@@ -61,23 +61,11 @@ class MobileControls extends FlxTypedSpriteGroup<MobileInputManager>
 				touchPad = MobileData.setButtonsColors(touchPad);
 				add(touchPad);
 			case 3:
-				hitbox = new Hitbox(extraAction, false, 0);
+				hitbox = new Hitbox(extraAction, false);
 				hitbox = MobileData.setButtonsColors(hitbox);
 				add(hitbox);
 			case 4:
-				hitbox = new Hitbox(extraAction, true, 1);
-				hitbox = MobileData.setButtonsColors(hitbox);
-				add(hitbox);
-			case 5:
-				hitbox = new Hitbox(extraAction, false, 2);
-				hitbox = MobileData.setButtonsColors(hitbox);
-				add(hitbox);
-			case 6:
-				hitbox = new Hitbox(extraAction, false, 3);
-				hitbox = MobileData.setButtonsColors(hitbox);
-				add(hitbox);
-			case 7:
-				hitbox = new Hitbox(extraAction, false, 4);
+				hitbox = new Hitbox(extraAction, true);
 				hitbox = MobileData.setButtonsColors(hitbox);
 				add(hitbox);
 		}

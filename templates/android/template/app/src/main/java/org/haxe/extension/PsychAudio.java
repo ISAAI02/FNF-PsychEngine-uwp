@@ -2,23 +2,37 @@ package org.haxe.extension;
 
 import android.app.Activity;
 import android.content.Context;
+import android.hardware.input.InputManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Native Android Low-Latency & Bluetooth Audio helper for Psych Engine Mobile.
- * Detects Bluetooth A2DP / BLE / SCO output routes in real time with zero per-frame IPC
- * and queries Android's AudioFlinger / HAL output latency for automatic note offset compensation.
+ * Native Android Low-Latency Audio, Headphone & Gamepad Connection Tracker for Psych Engine Mobile.
+ * - Detects Bluetooth A2DP / BLE / SCO for automatic Bluetooth Delay compensation.
+ * - Detects Bluetooth, Wired (3.5mm), and USB-C headphones + Bluetooth/USB Gamepads with exact product names
+ *   and queues connect/disconnect events for Psych Engine's right-side achievement-style notifications.
  */
 public class PsychAudio {
-	// AudioDeviceInfo constants (numeric values for full SDK compatibility across API 23..36)
+	// External Headphone AudioDeviceInfo types
+	private static final int TYPE_WIRED_HEADSET = 3;
+	private static final int TYPE_WIRED_HEADPHONES = 4;
 	private static final int TYPE_BLUETOOTH_SCO = 7;
 	private static final int TYPE_BLUETOOTH_A2DP = 8;
+	private static final int TYPE_USB_DEVICE = 11;
+	private static final int TYPE_USB_ACCESSORY = 12;
+	private static final int TYPE_USB_HEADSET = 22;
 	private static final int TYPE_HEARING_AID = 23;
 	private static final int TYPE_BLE_HEADSET = 26;
 	private static final int TYPE_BLE_SPEAKER = 27;
@@ -32,8 +46,14 @@ public class PsychAudio {
 	private static volatile int nativeBufferSize = 192;
 
 	private static AudioManager audioManager = null;
+	private static InputManager inputManager = null;
 	private static Method getOutputLatencyMethod = null;
 	private static boolean latencyMethodChecked = false;
+
+	private static final Object eventLock = new Object();
+	private static final ArrayList<String> pendingEvents = new ArrayList<String>();
+	private static final Set<String> activeHeadphoneNames = new HashSet<String>();
+	private static final Map<Integer, String> activeControllers = new HashMap<Integer, String>();
 
 	public static void init() {
 		if (initialized) {
@@ -48,16 +68,35 @@ public class PsychAudio {
 			}
 
 			audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-			if (audioManager == null) {
-				return;
-			}
+			inputManager = (InputManager) ctx.getSystemService(Context.INPUT_SERVICE);
 
-			// Ensure normal stereo A2DP media mode (never SCO voice mode) and hardware game volume stream
-			try {
-				if (audioManager.getMode() != AudioManager.MODE_NORMAL) {
-					audioManager.setMode(AudioManager.MODE_NORMAL);
+			if (audioManager != null) {
+				try {
+					if (audioManager.getMode() != AudioManager.MODE_NORMAL) {
+						audioManager.setMode(AudioManager.MODE_NORMAL);
+					}
+				} catch (Throwable ignored) {
 				}
-			} catch (Throwable ignored) {
+
+				if (Build.VERSION.SDK_INT >= 17) {
+					try {
+						String sr = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+						if (sr != null && sr.length() > 0) {
+							int parsedSr = Integer.parseInt(sr.trim());
+							if (parsedSr >= 8000 && parsedSr <= 192000) {
+								nativeSampleRate = parsedSr;
+							}
+						}
+						String fpb = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+						if (fpb != null && fpb.length() > 0) {
+							int parsedFpb = Integer.parseInt(fpb.trim());
+							if (parsedFpb >= 16 && parsedFpb <= 8192) {
+								nativeBufferSize = parsedFpb;
+							}
+						}
+					} catch (Throwable ignored) {
+					}
+				}
 			}
 
 			final Activity act = Extension.mainActivity;
@@ -73,30 +112,13 @@ public class PsychAudio {
 				});
 			}
 
-			if (Build.VERSION.SDK_INT >= 17) {
-				try {
-					String sr = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
-					if (sr != null && sr.length() > 0) {
-						int parsedSr = Integer.parseInt(sr.trim());
-						if (parsedSr >= 8000 && parsedSr <= 192000) {
-							nativeSampleRate = parsedSr;
-						}
-					}
-					String fpb = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
-					if (fpb != null && fpb.length() > 0) {
-						int parsedFpb = Integer.parseInt(fpb.trim());
-						if (parsedFpb >= 16 && parsedFpb <= 8192) {
-							nativeBufferSize = parsedFpb;
-						}
-					}
-				} catch (Throwable ignored) {
-				}
-			}
+			Handler mainHandler = new Handler(Looper.getMainLooper());
 
+			// Scan initial headphones & controllers (emits connect toast if headphones/controller are already active)
 			refreshBluetoothState();
+			scanInitialControllers();
 
-			if (Build.VERSION.SDK_INT >= 23) {
-				Handler handler = new Handler(Looper.getMainLooper());
+			if (audioManager != null && Build.VERSION.SDK_INT >= 23) {
 				audioManager.registerAudioDeviceCallback(new AudioDeviceCallback() {
 					@Override
 					public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
@@ -107,12 +129,102 @@ public class PsychAudio {
 					public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
 						refreshBluetoothState();
 					}
-				}, handler);
+				}, mainHandler);
+			}
+
+			if (inputManager != null) {
+				inputManager.registerInputDeviceListener(new InputManager.InputDeviceListener() {
+					@Override
+					public void onInputDeviceAdded(int deviceId) {
+						handleControllerAdded(deviceId);
+					}
+
+					@Override
+					public void onInputDeviceRemoved(int deviceId) {
+						handleControllerRemoved(deviceId);
+					}
+
+					@Override
+					public void onInputDeviceChanged(int deviceId) {
+						handleControllerAdded(deviceId);
+					}
+				}, mainHandler);
 			}
 
 			initialized = true;
 		} catch (Throwable ignored) {
 		}
+	}
+
+	private static void queueEvent(boolean connected, String kind, String name) {
+		if (name == null || name.trim().length() == 0) {
+			name = "HEADPHONES".equals(kind) ? "Headphones" : "Controller";
+		}
+		String cleanName = name.replace("|", " ").replace("\n", " ").replace("\r", " ").trim();
+		String payload = (connected ? "1|" : "0|") + kind + "|" + cleanName;
+		synchronized (eventLock) {
+			pendingEvents.add(payload);
+		}
+	}
+
+	public static String pollDeviceEvents() {
+		if (!initialized) {
+			init();
+		}
+		synchronized (eventLock) {
+			if (pendingEvents.isEmpty()) {
+				return "";
+			}
+			StringBuilder sb = new StringBuilder();
+			for (int i = 0; i < pendingEvents.size(); i++) {
+				if (i > 0) sb.append("\n");
+				sb.append(pendingEvents.get(i));
+			}
+			pendingEvents.clear();
+			return sb.toString();
+		}
+	}
+
+	private static boolean isBluetoothOutputType(int type) {
+		return type == TYPE_BLUETOOTH_A2DP
+			|| type == TYPE_BLUETOOTH_SCO
+			|| type == TYPE_HEARING_AID
+			|| type == TYPE_BLE_HEADSET
+			|| type == TYPE_BLE_SPEAKER
+			|| type == TYPE_BLE_BROADCAST;
+	}
+
+	private static boolean isExternalHeadphoneType(int type) {
+		return isBluetoothOutputType(type)
+			|| type == TYPE_WIRED_HEADSET
+			|| type == TYPE_WIRED_HEADPHONES
+			|| type == TYPE_USB_DEVICE
+			|| type == TYPE_USB_ACCESSORY
+			|| type == TYPE_USB_HEADSET;
+	}
+
+	private static String resolveHeadphoneName(AudioDeviceInfo dev, int type) {
+		String raw = "";
+		if (Build.VERSION.SDK_INT >= 23 && dev != null) {
+			CharSequence prod = dev.getProductName();
+			if (prod != null) {
+				raw = prod.toString().trim();
+			}
+		}
+		// Android often sets Build.MODEL as the productName for 3.5mm jack outputs
+		if (raw.length() == 0 || raw.equalsIgnoreCase(Build.MODEL) || raw.equalsIgnoreCase(Build.DEVICE)) {
+			if (type == TYPE_WIRED_HEADSET || type == TYPE_WIRED_HEADPHONES) {
+				return "Wired Headphones";
+			}
+			if (type == TYPE_USB_DEVICE || type == TYPE_USB_ACCESSORY || type == TYPE_USB_HEADSET) {
+				return "USB Headphones";
+			}
+			if (isBluetoothOutputType(type)) {
+				return "Bluetooth Headphones";
+			}
+			return "Headphones";
+		}
+		return raw;
 	}
 
 	public static void refreshBluetoothState() {
@@ -125,7 +237,8 @@ public class PsychAudio {
 
 		boolean foundBt = false;
 		boolean foundBle = false;
-		String foundName = "";
+		String foundBtName = "";
+		Set<String> currentHeadphones = new HashSet<String>();
 
 		try {
 			if (Build.VERSION.SDK_INT >= 23) {
@@ -135,17 +248,18 @@ public class PsychAudio {
 						AudioDeviceInfo dev = devices[i];
 						if (dev == null) continue;
 						int type = dev.getType();
-						if (isBluetoothOutputType(type)) {
-							foundBt = true;
-							if (type == TYPE_BLE_HEADSET || type == TYPE_BLE_SPEAKER || type == TYPE_BLE_BROADCAST) {
-								foundBle = true;
-							}
-							CharSequence prodName = dev.getProductName();
-							if (prodName != null && prodName.length() > 0) {
-								foundName = prodName.toString().trim();
-							}
-							if (type == TYPE_BLUETOOTH_A2DP || type == TYPE_BLE_HEADSET) {
-								break;
+						if (isExternalHeadphoneType(type)) {
+							String readableName = resolveHeadphoneName(dev, type);
+							currentHeadphones.add(readableName);
+
+							if (isBluetoothOutputType(type)) {
+								foundBt = true;
+								if (type == TYPE_BLE_HEADSET || type == TYPE_BLE_SPEAKER || type == TYPE_BLE_BROADCAST) {
+									foundBle = true;
+								}
+								if (foundBtName.length() == 0 || type == TYPE_BLUETOOTH_A2DP || type == TYPE_BLE_HEADSET) {
+									foundBtName = readableName;
+								}
 							}
 						}
 					}
@@ -154,22 +268,112 @@ public class PsychAudio {
 				@SuppressWarnings("deprecation")
 				boolean a2dp = audioManager.isBluetoothA2dpOn() || audioManager.isBluetoothScoOn();
 				foundBt = a2dp;
+				if (a2dp) {
+					currentHeadphones.add("Bluetooth Headphones");
+					foundBtName = "Bluetooth Headphones";
+				}
 			}
 		} catch (Throwable ignored) {
 		}
 
 		bluetoothConnected = foundBt;
 		isBleAudio = foundBle;
-		activeDeviceName = foundBt ? (foundName.length() > 0 ? foundName : "Bluetooth") : "";
+		activeDeviceName = foundBt ? (foundBtName.length() > 0 ? foundBtName : "Bluetooth") : "";
+
+		synchronized (eventLock) {
+			// Detect newly connected headphones
+			for (String hpName : currentHeadphones) {
+				if (!activeHeadphoneNames.contains(hpName)) {
+					queueEvent(true, "HEADPHONES", hpName);
+				}
+			}
+			// Detect disconnected headphones
+			for (String oldName : activeHeadphoneNames) {
+				if (!currentHeadphones.contains(oldName)) {
+					queueEvent(false, "HEADPHONES", oldName);
+				}
+			}
+			activeHeadphoneNames.clear();
+			activeHeadphoneNames.addAll(currentHeadphones);
+		}
 	}
 
-	private static boolean isBluetoothOutputType(int type) {
-		return type == TYPE_BLUETOOTH_A2DP
-			|| type == TYPE_BLUETOOTH_SCO
-			|| type == TYPE_HEARING_AID
-			|| type == TYPE_BLE_HEADSET
-			|| type == TYPE_BLE_SPEAKER
-			|| type == TYPE_BLE_BROADCAST;
+	private static boolean isPhysicalGameController(InputDevice dev) {
+		if (dev == null || dev.isVirtual()) {
+			return false;
+		}
+		int sources = dev.getSources();
+		boolean hasGamepad = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+		if (!hasGamepad) {
+			return false;
+		}
+		String devName = dev.getName();
+		if (devName != null) {
+			String lower = devName.toLowerCase();
+			if (lower.startsWith("uinput-") || lower.contains("fingerprint") || lower.contains("gpio") || lower.contains("touchpanel")) {
+				return false;
+			}
+		}
+		if (Build.VERSION.SDK_INT >= 19) {
+			boolean[] keys = dev.hasKeys(
+				KeyEvent.KEYCODE_BUTTON_A,
+				KeyEvent.KEYCODE_BUTTON_B,
+				KeyEvent.KEYCODE_BUTTON_X,
+				KeyEvent.KEYCODE_BUTTON_Y
+			);
+			if (keys != null && keys.length >= 2 && !keys[0] && !keys[1]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static void scanInitialControllers() {
+		try {
+			int[] ids = InputDevice.getDeviceIds();
+			if (ids == null) return;
+			for (int i = 0; i < ids.length; i++) {
+				handleControllerAdded(ids[i]);
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static void handleControllerAdded(int deviceId) {
+		try {
+			InputDevice dev = InputDevice.getDevice(deviceId);
+			if (!isPhysicalGameController(dev)) {
+				return;
+			}
+			String name = dev.getName();
+			if (name == null || name.trim().length() == 0) {
+				name = "Wireless Controller";
+			} else {
+				name = name.trim();
+			}
+
+			synchronized (eventLock) {
+				if (activeControllers.containsKey(deviceId)) {
+					return;
+				}
+				// Avoid duplicate notification if another sub-device with same controller name is already active
+				boolean nameAlreadyActive = activeControllers.containsValue(name);
+				activeControllers.put(deviceId, name);
+				if (!nameAlreadyActive) {
+					queueEvent(true, "CONTROLLER", name);
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static void handleControllerRemoved(int deviceId) {
+		synchronized (eventLock) {
+			String removedName = activeControllers.remove(deviceId);
+			if (removedName != null && !activeControllers.containsValue(removedName)) {
+				queueEvent(false, "CONTROLLER", removedName);
+			}
+		}
 	}
 
 	public static boolean isBluetoothConnected() {
@@ -186,10 +390,6 @@ public class PsychAudio {
 		return activeDeviceName != null ? activeDeviceName : "";
 	}
 
-	/**
-	 * Queries the real HAL / AudioFlinger output latency in milliseconds when Bluetooth is active.
-	 * Falls back to realistic codec defaults (110ms for LE Audio, 165ms for A2DP) if the OEM HAL hides latency.
-	 */
 	public static int getEstimatedLatencyMs() {
 		if (!isBluetoothConnected()) {
 			return 0;
@@ -239,4 +439,3 @@ public class PsychAudio {
 		return nativeBufferSize;
 	}
 }
-

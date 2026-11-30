@@ -3958,7 +3958,7 @@ class PlayState extends MusicBeatState
 		if (newMode < 0)
 		{
 			#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
-			addTextToDebug('setMobileControlsMode: Invalid mode "$modeInput" (use 0-7 or Pad-Right, Pad-Left, Pad-Custom, Hitbox, V-Slice, Double-Thumb-Triangle, Double-Thumb-Square, Double-Thumb-DPad)', FlxColor.RED);
+			addTextToDebug('setMobileControlsMode: Invalid mode "$modeInput" (use 0-4 or Pad-Right, Pad-Left, Pad-Custom, Hitbox, V-Slice)', FlxColor.RED);
 			#end
 			return false;
 		}

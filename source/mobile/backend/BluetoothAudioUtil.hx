@@ -23,6 +23,7 @@ class BluetoothAudioUtil
 	static var _jniIsBtConnected:Dynamic = null;
 	static var _jniGetLatencyMs:Dynamic = null;
 	static var _jniGetDeviceName:Dynamic = null;
+	static var _jniPollDeviceEvents:Dynamic = null;
 	#end
 
 	public static function init():Void
@@ -44,6 +45,8 @@ class BluetoothAudioUtil
 				_jniGetLatencyMs = JNI.createStaticMethod('org/haxe/extension/PsychAudio', 'getEstimatedLatencyMs', '()I');
 			if (_jniGetDeviceName == null)
 				_jniGetDeviceName = JNI.createStaticMethod('org/haxe/extension/PsychAudio', 'getActiveBluetoothDeviceName', '()Ljava/lang/String;');
+			if (_jniPollDeviceEvents == null)
+				_jniPollDeviceEvents = JNI.createStaticMethod('org/haxe/extension/PsychAudio', 'pollDeviceEvents', '()Ljava/lang/String;');
 
 			if (_jniInit != null)
 				_jniInit();
@@ -177,6 +180,24 @@ class BluetoothAudioUtil
 		#else
 		return false;
 		#end
+	}
+
+	public static function pollDeviceEvents():String
+	{
+		#if android
+		if (!_initialized)
+			init();
+		try
+		{
+			if (_jniPollDeviceEvents != null)
+			{
+				var raw:Dynamic = _jniPollDeviceEvents();
+				return (raw != null) ? Std.string(raw) : '';
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
+		return '';
 	}
 }
 

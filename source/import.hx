@@ -20,6 +20,7 @@ import mobile.objects.IMobileControls;
 import mobile.objects.Hitbox;
 import mobile.objects.TouchPad;
 import mobile.objects.TouchButton;
+import mobile.objects.DeviceNotificationPopup;
 import mobile.input.MobileInputID;
 import mobile.backend.MobileData;
 import mobile.backend.HapticUtil;

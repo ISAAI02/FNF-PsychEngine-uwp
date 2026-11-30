@@ -32,16 +32,7 @@ import flixel.ui.FlxButton as UIButton;
 
 class MobileControlSelectSubState extends MusicBeatSubstate
 {
-	var options:Array<String> = [
-		'Pad-Right',
-		'Pad-Left',
-		'Pad-Custom',
-		'Hitbox',
-		'V-Slice',
-		'Double Thumb Triangle',
-		'Double Thumb Square',
-		'Double Thumb DPad'
-	];
+	var options:Array<String> = ['Pad-Right', 'Pad-Left', 'Pad-Custom', 'Hitbox', 'V-Slice'];
 	var control:MobileControls;
 	var leftArrow:FlxSprite;
 	var rightArrow:FlxSprite;
