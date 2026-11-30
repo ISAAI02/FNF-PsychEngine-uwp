@@ -54,13 +54,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path "C:\haxelib" | Out-Null
           haxelib setup "C:\haxelib"
 
-      - name: Cache Haxelib & Rebuilt WinRT64 Static Libraries
-        uses: actions/cache@v4
+      - name: Restore Haxelib & Rebuilt WinRT64 Static Libraries Cache
+        id: cache-haxelib
+        uses: actions/cache/restore@v4
         with:
           path: C:\haxelib
-          key: uwp-haxelib-winrt64-v1-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
+          key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
 
       - name: Install Haxelibs & Patch UWP Toolchain
+        if: steps.cache-haxelib.outputs.cache-hit != 'true'
         shell: cmd
         run: call setup\windows-uwp.bat
 
@@ -100,6 +102,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $winrtLibDir | Out-Null
           Copy-Item -Force (Join-Path $limeRoot "ndll\WinRT64\*") $winrtLibDir
           Write-Host "Verified WinRT64 static libraries in both ndll/WinRT64 and lib/WinRT64"
+
+      - name: Save Haxelib & WinRT64 Static Libraries Cache
+        if: steps.cache-haxelib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\haxelib
+          key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
 
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh

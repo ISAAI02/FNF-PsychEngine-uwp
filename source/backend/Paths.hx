@@ -525,19 +525,6 @@ class Paths
 		return (#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key);
 	}
 
-	#if (sys && target.threaded)
-	private static var _cacheMutex:Mutex = new Mutex();
-	#end
-	private static var _dirNodeCache:Map<String, Map<String, String>> = new Map();
-	private static var _assetsDirMap:Map<String, Array<String>> = null;
-
-	public static function clearDirCache():Void
-	{
-		#if (sys && target.threaded) _cacheMutex.acquire(); #end
-		_dirNodeCache.clear();
-		#if (sys && target.threaded) _cacheMutex.release(); #end
-	}
-
 	#if (linux || android)
 	static function findFile(key:String):String {
 		var targetParts:Array<String> = key.replace('\\', '/').split('/').filter(p -> p != '');
@@ -594,6 +581,19 @@ class Paths
 	}
 	#end
 	#end
+
+	#if (sys && target.threaded)
+	private static var _cacheMutex:Mutex = new Mutex();
+	#end
+	private static var _dirNodeCache:Map<String, Map<String, String>> = new Map();
+	private static var _assetsDirMap:Map<String, Array<String>> = null;
+
+	public static function clearDirCache():Void
+	{
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		_dirNodeCache.clear();
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+	}
 
 	#if flxanimate
 	public static function loadAnimateAtlas(spr:FlxAnimate, folderOrImg:Dynamic, spriteJson:Dynamic = null, animationJson:Dynamic = null)
