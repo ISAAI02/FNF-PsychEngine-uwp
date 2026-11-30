@@ -87,6 +87,11 @@ class BaseOptionsMenu extends MusicBeatSubstate
 				checkbox.ID = i;
 				checkboxGroup.add(checkbox);
 			}
+			else if(optionsArray[i].type == BUTTON)
+			{
+				optionText.x -= 80;
+				optionText.startPosition.x -= 80;
+			}
 			else
 			{
 				optionText.x -= 80;
@@ -159,6 +164,15 @@ class BaseOptionsMenu extends MusicBeatSubstate
 						curOption.setValue((curOption.getValue() == true) ? false : true);
 						curOption.change();
 						reloadCheckboxes();
+					}
+
+				case BUTTON:
+					if(controls.ACCEPT)
+					{
+						FlxG.sound.play(Paths.sound('confirmMenu'));
+						HapticUtil.vibrateMenuConfirm();
+						curOption.change();
+						return;
 					}
 
 				case KEYBIND:
@@ -269,10 +283,14 @@ class BaseOptionsMenu extends MusicBeatSubstate
 					}
 			}
 
-			if(controls.RESET || touchPad.buttonC.justPressed)
+			if(controls.RESET || (touchPad != null && touchPad.buttonC.justPressed))
 			{
 				var leOption:Option = optionsArray[curSelected];
-				if(leOption.type != KEYBIND)
+				if(leOption.type == BUTTON)
+				{
+					// Nothing to reset on submenu/action buttons
+				}
+				else if(leOption.type != KEYBIND)
 				{
 					leOption.setValue(leOption.defaultValue);
 					if(leOption.type != BOOL)
@@ -280,15 +298,18 @@ class BaseOptionsMenu extends MusicBeatSubstate
 						if(leOption.type == STRING) leOption.curOption = leOption.options.indexOf(leOption.getValue());
 						updateTextFrom(leOption);
 					}
+					leOption.change();
+					FlxG.sound.play(Paths.sound('cancelMenu'));
+					reloadCheckboxes();
 				}
 				else
 				{
 					leOption.setValue(!Controls.instance.controllerMode ? leOption.defaultKeys.keyboard : leOption.defaultKeys.gamepad);
 					updateBind(leOption);
+					leOption.change();
+					FlxG.sound.play(Paths.sound('cancelMenu'));
+					reloadCheckboxes();
 				}
-				leOption.change();
-				FlxG.sound.play(Paths.sound('cancelMenu'));
-				reloadCheckboxes();
 			}
 		}
 
@@ -466,6 +487,9 @@ class BaseOptionsMenu extends MusicBeatSubstate
 	}
 
 	function updateTextFrom(option:Option) {
+		if(option.type == BUTTON)
+			return;
+
 		if(option.type == KEYBIND)
 		{
 			updateBind(option);
@@ -506,6 +530,18 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		curOption = optionsArray[curSelected]; //shorter lol
 		FlxG.sound.play(Paths.sound('scrollMenu'));
 		if (change != 0) HapticUtil.vibrateMenuTick();
+	}
+
+	override function closeSubState()
+	{
+		super.closeSubState();
+		MusicBeatSubstate.instance = this;
+		controls.isInSubstate = true;
+		nextAccept = 5;
+		ClientPrefs.saveSettings();
+		removeTouchPad();
+		addTouchPad('LEFT_FULL', 'A_B_C');
+		persistentUpdate = true;
 	}
 
 	function reloadCheckboxes()

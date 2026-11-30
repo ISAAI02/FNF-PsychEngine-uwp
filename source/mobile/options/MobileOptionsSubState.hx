@@ -102,6 +102,17 @@ class MobileOptionsSubState extends BaseOptionsMenu
 		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.7, 0.8, true);
 		addOption(option);
 
+		option = new Option('Bluetooth Delay',
+			'Configure automatic Bluetooth audio latency compensation, manual offset adjustment, and hitsound muting.',
+			'', BUTTON);
+		option.onChange = () ->
+		{
+			removeTouchPad();
+			persistentUpdate = false;
+			openSubState(new BluetoothDelaySubState());
+		};
+		addOption(option);
+
 		super();
 	}
 }

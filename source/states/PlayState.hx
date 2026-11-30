@@ -280,6 +280,7 @@ class PlayState extends MusicBeatState
 	public static var nextReloadAll:Bool = false;
 
 	public var luaTouchPad:TouchPad;
+	private var _appliedNoteOffset:Int = 0;
 
 	override public function create()
 	{
@@ -302,6 +303,8 @@ class PlayState extends MusicBeatState
 		PauseSubState.songName = null; //Reset to default
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
 		HapticUtil.resetNoteHits();
+		BluetoothAudioUtil.refreshState();
+		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
 		_vsliceSavedDownScroll = ClientPrefs.data.downScroll;
 		_vsliceSavedMiddleScroll = ClientPrefs.data.middleScroll;
@@ -1598,7 +1601,7 @@ class PlayState extends MusicBeatState
 	function makeEvent(event:Array<Dynamic>, i:Int)
 	{
 		var subEvent:EventNote = {
-			strumTime: event[0] + ClientPrefs.data.noteOffset,
+			strumTime: event[0] + _appliedNoteOffset,
 			event: event[1][i][0],
 			value1: event[1][i][1],
 			value2: event[1][i][2]
@@ -1766,7 +1769,7 @@ class PlayState extends MusicBeatState
 		if(!autoUpdateRPC) return;
 
 		if (showTime)
-			DiscordClient.changePresence(detailsText, SONG.song + " (" + storyDifficultyText + ")", iconP2.getCharacter(), true, songLength - Conductor.songPosition - ClientPrefs.data.noteOffset);
+			DiscordClient.changePresence(detailsText, SONG.song + " (" + storyDifficultyText + ")", iconP2.getCharacter(), true, songLength - Conductor.songPosition - _appliedNoteOffset);
 		else
 			DiscordClient.changePresence(detailsText, SONG.song + " (" + storyDifficultyText + ")", iconP2.getCharacter());
 		#end
@@ -1863,6 +1866,35 @@ class PlayState extends MusicBeatState
 			}
 		}
 
+		if (!paused && !endingSong)
+		{
+			BluetoothAudioUtil.poll(elapsed, 0.5);
+			var targetEffOffset:Int = ClientPrefs.getEffectiveNoteOffset();
+			if (targetEffOffset != _appliedNoteOffset)
+			{
+				var offsetDelta:Int = targetEffOffset - _appliedNoteOffset;
+				_appliedNoteOffset = targetEffOffset;
+				if (notes != null)
+				{
+					for (daNote in notes.members)
+						if (daNote != null)
+							daNote.strumTime += offsetDelta;
+				}
+				if (unspawnNotes != null)
+				{
+					for (daNote in unspawnNotes)
+						if (daNote != null)
+							daNote.strumTime += offsetDelta;
+				}
+				if (eventNotes != null)
+				{
+					for (ev in eventNotes)
+						if (ev != null)
+							ev.strumTime += offsetDelta;
+				}
+			}
+		}
+
 		if (startingSong)
 		{
 			if (startedCountdown && Conductor.songPosition >= Conductor.offset)
@@ -1872,7 +1904,7 @@ class PlayState extends MusicBeatState
 		}
 		else if (!paused && updateTime)
 		{
-			var curTime:Float = Math.max(0, Conductor.songPosition - ClientPrefs.data.noteOffset);
+			var curTime:Float = Math.max(0, Conductor.songPosition - _appliedNoteOffset);
 			songPercent = (curTime / songLength);
 
 			var songCalc:Float = (songLength - curTime);
@@ -2525,10 +2557,11 @@ class PlayState extends MusicBeatState
 		opponentVocals.volume = 0;
 		opponentVocals.pause();
 
-		if(ClientPrefs.data.noteOffset <= 0 || ignoreNoteOffset) {
+		var effOffset:Int = ClientPrefs.getEffectiveNoteOffset();
+		if(effOffset <= 0 || ignoreNoteOffset) {
 			endCallback();
 		} else {
-			finishTimer = new FlxTimer().start(ClientPrefs.data.noteOffset / 1000, function(tmr:FlxTimer) {
+			finishTimer = new FlxTimer().start(effOffset / 1000, function(tmr:FlxTimer) {
 				endCallback();
 			});
 		}
@@ -3214,7 +3247,7 @@ class PlayState extends MusicBeatState
 
 		note.wasGoodHit = true;
 
-		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled)
+		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled && !BluetoothAudioUtil.shouldMuteHitsounds())
 			FlxG.sound.play(Paths.sound(note.hitsound), note.hitsoundVolume);
 
 		if(!note.hitCausesMiss) //Common notes
