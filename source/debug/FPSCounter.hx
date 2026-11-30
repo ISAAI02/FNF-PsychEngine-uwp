@@ -12,7 +12,7 @@ import lime.system.System as LimeSystem;
 	The FPS class provides an easy-to-use monitor to display
 	the current frame rate of an OpenFL project
 **/
-#if cpp
+#if (cpp && !winrt)
 #if windows
 @:cppFileCode('#include <windows.h>')
 #elseif (ios || mac)
@@ -145,7 +145,7 @@ class FPSCounter extends TextField
 	}
 
 	#if cpp
-	#if windows
+	#if (windows && !winrt)
 	@:functionCode('
 		SYSTEM_INFO osInfo;
 
@@ -172,7 +172,7 @@ class FPSCounter extends TextField
 		const NXArchInfo *archInfo = NXGetLocalArchInfo();
     	return ::String(archInfo == NULL ? "Unknown" : archInfo->name);
 	')
-	#else
+	#elseif !winrt
 	@:functionCode('
 		struct utsname osInfo{};
 		uname(&osInfo);
@@ -182,7 +182,15 @@ class FPSCounter extends TextField
 	@:noCompletion
 	private function getArch():String
 	{
+		#if HXCPP_ARM64
+		return "ARM64";
+		#elseif HXCPP_M64
+		return "x86_64";
+		#elseif HXCPP_M32
+		return "x86";
+		#else
 		return "Unknown";
+		#end
 	}
 	#end
 }
