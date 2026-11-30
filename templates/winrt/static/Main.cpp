@@ -44,6 +44,17 @@ extern "C" int ::nameSafe::_register_prims();::end::::end::
 
 int _main(int argc, char *argv[])
 {
+	// Ensure Current Working Directory is Package.Current.InstalledLocation on Xbox Series X|S so relative 'assets/...' and 'manifest/...' paths resolve
+	try
+	{
+		Windows::DC::Storage::DC::StorageFolder^ installDir = Windows::DC::ApplicationModel::DC::Package::DC::Current->InstalledLocation;
+		if (installDir != nullptr)
+		{
+			SetCurrentDirectoryW(installDir->Path->Data());
+		}
+	}
+	catch (...) {}
+
 	// Configure Xbox Series X|S CoreWindow to use full edge-to-edge TV bounds without overscan borders
 	try
 	{

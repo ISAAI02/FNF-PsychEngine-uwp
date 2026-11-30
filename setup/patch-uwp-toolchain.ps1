@@ -192,6 +192,59 @@ if (Test-Path $sdlSystemCpp) {
     Write-Host "[Patched] $sdlSystemCpp -> Xbox LocalFolder & SDL_RWops asset I/O enabled for HX_WINRT"
 }
 
+# 6b. Patch Lime OpenGLBindings.cpp, OpenGLExtensions.h, and SDLWindow.cpp:
+#     Fix fatal Xbox crash (0xC0000005 at RIP=0x0 calling glGetString(GL_VERSION)):
+#     OpenGLBindings::Init() previously had '#ifdef HX_WINRT return true;' which exited BEFORE loading any GLES/EGL pointers!
+$oglBindingsCpp = Join-Path $limeRoot "project\src\graphics\opengl\OpenGLBindings.cpp"
+if (Test-Path $oglBindingsCpp) {
+    $oglText = [System.IO.File]::ReadAllText($oglBindingsCpp)
+    $buggyWinrtBlock = @"
+			#ifdef HX_WINRT
+			return true;
+			#else
+"@
+    $fixedWinrtBlock = @"
+			#ifdef HX_WINRT
+			OpenGLBindings::eglHandle = (void*)LoadPackagedLibrary (L"libEGL.dll", 0);
+			OpenGLBindings::handle = (void*)LoadPackagedLibrary (L"libGLESv2.dll", 0);
+
+			if (!OpenGLBindings::eglHandle || !OpenGLBindings::handle) {
+
+				result = false;
+				return result;
+
+			}
+			#else
+"@
+    if ($oglText -match "#ifdef HX_WINRT\s+return true;\s+#else") {
+        $oglText = [regex]::Replace($oglText, "#ifdef HX_WINRT\s+return true;\s+#else", $fixedWinrtBlock.Trim())
+        [System.IO.File]::WriteAllText($oglBindingsCpp, $oglText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $oglBindingsCpp -> LoadPackagedLibrary(libEGL/libGLESv2) and load all OpenGL ES pointers on HX_WINRT"
+    }
+}
+
+$oglExtH = Join-Path $limeRoot "project\src\graphics\opengl\OpenGLExtensions.h"
+if (Test-Path $oglExtH) {
+    $extText = [System.IO.File]::ReadAllText($oglExtH)
+    $oldOglExt = '*(void **)&lime::func = (void *)SDL_GL_GetProcAddress(#func);\'
+    $newOglExt = "*(void **)&lime::func = (void *)SDL_GL_GetProcAddress(#func);\`r`n      if (!lime::func && lime::OpenGLBindings::handle) *(void **)&lime::func = (void *)GetProcAddress((HMODULE)lime::OpenGLBindings::handle, #func);\"
+    if ($extText.Contains($oldOglExt) -and -not $extText.Contains("GetProcAddress((HMODULE)lime::OpenGLBindings::handle")) {
+        $extText = $extText.Replace($oldOglExt, $newOglExt)
+        [System.IO.File]::WriteAllText($oglExtH, $extText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $oglExtH -> added direct libGLESv2.dll GetProcAddress fallback for OGL_EXT"
+    }
+}
+
+$sdlWindowCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLWindow.cpp"
+if (Test-Path $sdlWindowCpp) {
+    $winText = [System.IO.File]::ReadAllText($sdlWindowCpp)
+    if ($winText.Contains("#elif defined(IPHONE) || defined(APPLETV)") -and -not $winText.Contains("defined(APPLETV) || defined(HX_WINRT)")) {
+        $winText = $winText.Replace("#elif defined(IPHONE) || defined(APPLETV)", "#elif defined(IPHONE) || defined(APPLETV) || defined(HX_WINRT)")
+        [System.IO.File]::WriteAllText($sdlWindowCpp, $winText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWindowCpp -> query ANGLE defaultFramebuffer/defaultRenderbuffer on HX_WINRT"
+    }
+}
+
 # 7. Patch HXCPP msvc-toolchain.xml:
 #    - Ensure /ZW uses /MD dynamic UWP CRT
 #    - Link WindowsApp.lib instead of desktop user32.lib/kernel32.lib so Xbox Series OS loads API sets cleanly
