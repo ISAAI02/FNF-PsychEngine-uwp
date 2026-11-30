@@ -37,7 +37,19 @@ if (Test-Path $sdlWinrtCfg) {
     }
 }
 
-# 2. Patch Lime SDL files.xml: compile SDL_wasapi.c alongside SDL_wasapi_winrt.cpp on winrt
+# 2. Patch Lime SDL files.xml & SDL_winrtgamebar.cpp:
+#    - compile SDL_wasapi.c alongside SDL_wasapi_winrt.cpp on winrt
+#    - fix __FIEventHandler_1_IInspectable -> ABI::Windows::Foundation::IEventHandler<IInspectable*> for Win10/11 C++ SDK
+$sdlGameBarCpp = Join-Path $limeRoot "project\lib\sdl\src\video\winrt\SDL_winrtgamebar.cpp"
+if (Test-Path $sdlGameBarCpp) {
+    $gbText = [System.IO.File]::ReadAllText($sdlGameBarCpp)
+    if ($gbText.Contains("__FIEventHandler_1_IInspectable")) {
+        $gbText = $gbText.Replace("__FIEventHandler_1_IInspectable", "ABI::Windows::Foundation::IEventHandler<IInspectable *>")
+        [System.IO.File]::WriteAllText($sdlGameBarCpp, $gbText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlGameBarCpp -> fixed IEventHandler<IInspectable*> ABI type"
+    }
+}
+
 $sdlFilesXml = Join-Path $limeRoot "project\lib\sdl\files.xml"
 if (Test-Path $sdlFilesXml) {
     $filesText = [System.IO.File]::ReadAllText($sdlFilesXml)
