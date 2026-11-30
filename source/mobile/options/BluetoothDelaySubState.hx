@@ -57,6 +57,8 @@ class BluetoothDelaySubState extends BaseOptionsMenu
 			'',
 			BUTTON);
 		option.onChange = () -> {
+			removeTouchPad();
+			persistentUpdate = false;
 			ClientPrefs.saveSettings();
 			MusicBeatState.switchState(new options.NoteOffsetState(true));
 		};

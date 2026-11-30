@@ -19,6 +19,8 @@ class BaseOptionsMenu extends MusicBeatSubstate
 	private var grpOptions:FlxTypedGroup<Alphabet>;
 	private var checkboxGroup:FlxTypedGroup<CheckboxThingie>;
 	private var grpTexts:FlxTypedGroup<AttachedText>;
+	private var selectorLeft:AttachedText;
+	private var selectorRight:AttachedText;
 
 	private var descBox:FlxSprite;
 	private var descText:FlxText;
@@ -73,7 +75,8 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 		for (i in 0...optionsArray.length)
 		{
-			var optionText:Alphabet = new Alphabet(220, 260, optionsArray[i].name, false);
+			var isButton:Bool = (optionsArray[i].type == BUTTON);
+			var optionText:Alphabet = new Alphabet(220, 260, optionsArray[i].name, isButton);
 			optionText.isMenuItem = true;
 			/*optionText.forceX = 300;
 			optionText.yMult = 90;*/
@@ -87,10 +90,10 @@ class BaseOptionsMenu extends MusicBeatSubstate
 				checkbox.ID = i;
 				checkboxGroup.add(checkbox);
 			}
-			else if(optionsArray[i].type == BUTTON)
+			else if(isButton)
 			{
-				optionText.x -= 80;
-				optionText.startPosition.x -= 80;
+				optionText.x -= 20;
+				optionText.startPosition.x -= 20;
 			}
 			else
 			{
@@ -107,6 +110,18 @@ class BaseOptionsMenu extends MusicBeatSubstate
 			//optionText.snapToPosition(); //Don't ignore me when i ask for not making a fucking pull request to uncomment this line ok
 			updateTextFrom(optionsArray[i]);
 		}
+
+		selectorLeft = new AttachedText('>', -63, 0, true);
+		selectorLeft.copyAlpha = true;
+		selectorLeft.copyVisible = false;
+		selectorLeft.visible = false;
+		insert(members.indexOf(descBox), selectorLeft);
+
+		selectorRight = new AttachedText('<', 0, 0, true);
+		selectorRight.copyAlpha = true;
+		selectorRight.copyVisible = false;
+		selectorRight.visible = false;
+		insert(members.indexOf(descBox), selectorRight);
 
 		changeSelection();
 		reloadCheckboxes();
@@ -132,6 +147,16 @@ class BaseOptionsMenu extends MusicBeatSubstate
 	override function update(elapsed:Float)
 	{
 		super.update(elapsed);
+
+		if (subState != null)
+			return;
+
+		if (MusicBeatSubstate.instance != this)
+			MusicBeatSubstate.instance = this;
+		if (!controls.isInSubstate)
+			controls.isInSubstate = true;
+		if (touchPad == null)
+			addTouchPad('LEFT_FULL', 'A_B_C');
 
 		if(bindingKey)
 		{
@@ -528,6 +553,26 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		descBox.updateHitbox();
 
 		curOption = optionsArray[curSelected]; //shorter lol
+		if (selectorLeft != null && selectorRight != null)
+		{
+			if (curOption.type == BUTTON)
+			{
+				var selItem:Alphabet = grpOptions.members[curSelected];
+				selectorLeft.sprTracker = selItem;
+				selectorLeft.offsetX = -63;
+				selectorRight.sprTracker = selItem;
+				selectorRight.offsetX = selItem.width + 15;
+				selectorLeft.visible = true;
+				selectorRight.visible = true;
+			}
+			else
+			{
+				selectorLeft.sprTracker = null;
+				selectorRight.sprTracker = null;
+				selectorLeft.visible = false;
+				selectorRight.visible = false;
+			}
+		}
 		FlxG.sound.play(Paths.sound('scrollMenu'));
 		if (change != 0) HapticUtil.vibrateMenuTick();
 	}

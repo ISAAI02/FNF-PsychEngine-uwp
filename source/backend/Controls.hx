@@ -173,7 +173,7 @@ class Controls
 
 	private function touchPadPressed(keys:Array<MobileInputID>):Bool
 	{
-		if (keys != null && requestedInstance.touchPad != null)
+		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
 			if (requestedInstance.touchPad.anyPressed(keys) == true)
 				return true;
 
@@ -182,7 +182,7 @@ class Controls
 
 	private function touchPadJustPressed(keys:Array<MobileInputID>):Bool
 	{
-		if (keys != null && requestedInstance.touchPad != null)
+		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
 			if (requestedInstance.touchPad.anyJustPressed(keys) == true)
 				return true;
 
@@ -191,7 +191,7 @@ class Controls
 
 	private function touchPadJustReleased(keys:Array<MobileInputID>):Bool
 	{
-		if (keys != null && requestedInstance.touchPad != null)
+		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
 			if (requestedInstance.touchPad.anyJustReleased(keys) == true)
 				return true;
 

@@ -110,11 +110,23 @@ class MusicBeatSubstate extends FlxSubState
 		}
 	}
 
+	@:privateAccess
 	override function destroy()
 	{
-		controls.isInSubstate = false;
 		removeTouchPad();
 		removeMobileControls();
+
+		if (_parentState != null && Std.isOfType(_parentState, MusicBeatSubstate))
+		{
+			MusicBeatSubstate.instance = cast _parentState;
+			controls.isInSubstate = true;
+		}
+		else
+		{
+			if (MusicBeatSubstate.instance == this)
+				MusicBeatSubstate.instance = null;
+			controls.isInSubstate = false;
+		}
 		
 		super.destroy();
 	}
