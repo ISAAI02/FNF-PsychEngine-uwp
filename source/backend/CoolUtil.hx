@@ -221,11 +221,15 @@ class CoolUtil
 
 	public static function showPopUp(message:String, title:String):Void
 	{
-		/*#if android
-		AndroidTools.showAlertDialog(title, message, {name: "OK", func: null}, null);
-		#else*/
-		FlxG.stage.window.alert(message, title);
-		//#end
+		try
+		{
+			if (FlxG.stage != null && FlxG.stage.window != null)
+				FlxG.stage.window.alert(message, title);
+		}
+		catch (e:Dynamic)
+		{
+			trace('[$title] $message');
+		}
 	}
 
 	#if cpp

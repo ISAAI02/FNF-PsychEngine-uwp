@@ -264,4 +264,13 @@ class TouchPad extends MobileInputManager implements IMobileControls
 		return super.set_alpha(Value);
 		#end
 	}
+
+	override function set_visible(Value:Bool):Bool
+	{
+		#if !mobile
+		return super.set_visible(false);
+		#else
+		return super.set_visible(Value);
+		#end
+	}
 }

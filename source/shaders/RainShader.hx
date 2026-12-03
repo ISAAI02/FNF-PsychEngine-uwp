@@ -254,7 +254,7 @@ class RainShader extends FlxShader
 			}
 
 			vec2 puddleDisplace(vec2 p, float intensity) {
-				vec2 res = vec2(0);
+				vec2 res = vec2(0.0);
 
 				const int numRipples = 30;
 				const float rippleLife = 0.8;
@@ -264,17 +264,17 @@ class RainShader extends FlxShader
 					float shift = float(i) / float(numRipples);
 					float rippleNumber = uTime / rippleLife + shift;
 					float rippleId = floor(rippleNumber);
-					rippleId = rand(vec2(rippleId, i));
+					rippleId = rand(vec2(rippleId, float(i)));
 					float x = rand(vec2(rippleId, rippleId + 1.0)) * rippleMod;
 					float y = rand(vec2(rippleId + 2.0, rippleId + 3.0)) * rippleMod;
 					vec2 pos = vec2(x, y);
 					float age = fract(rippleNumber);
 					float thickness = 4.0;
 					float eps = 1.0;
-					vec2 pScale = vec2(1, 1.0 / uPuddleScaleY);
+					vec2 pScale = vec2(1.0, 1.0 / uPuddleScaleY);
 					float hc = rippleHeight(p * pScale, pos, age, rippleSize, rippleMod, thickness);
-					float hx = rippleHeight((p + vec2(eps, 0)) * pScale, pos, age, rippleSize, rippleMod, thickness);
-					float hy = rippleHeight((p + vec2(0, eps)) * pScale, pos, age, rippleSize, rippleMod, thickness);
+					float hx = rippleHeight((p + vec2(eps, 0.0)) * pScale, pos, age, rippleSize, rippleMod, thickness);
+					float hy = rippleHeight((p + vec2(0.0, eps)) * pScale, pos, age, rippleSize, rippleMod, thickness);
 					vec2 normal = (vec2(hx, hy) - hc) / eps;
 					res += normal * 20.0;
 				}
@@ -282,7 +282,7 @@ class RainShader extends FlxShader
 			}
 
 			vec3 lightUp(vec2 p) {
-				vec3 res = vec3(0);
+				vec3 res = vec3(0.0);
 				for (int i = 0; i < MAX_LIGHTS; i++) {
 					if (i >= numLights) {
 						break;
@@ -306,18 +306,13 @@ class RainShader extends FlxShader
 				vec2 origWpos = wpos;
 				float intensity = uIntensity;
 
-				vec3 add = vec3(0);
+				vec3 add = vec3(0.0);
 				float rainSum = 0.0;
 
 				const int numLayers = 4;
-				float scales[4];
-				scales[0] = 1.0;
-				scales[1] = 1.8;
-				scales[2] = 2.6;
-				scales[3] = 4.8;
 
 				for (int i = 0; i < numLayers; i++) {
-					float scale = scales[i];
+					float scale = (i == 0) ? 1.0 : ((i == 1) ? 1.8 : ((i == 2) ? 2.6 : 4.8));
 					float r = rainDist(wpos * scale / uScale + 500.0 * float(i), scale, intensity);
 					if (r < 0.0) {
 						float v = (1.0 - exp(r * 5.0)) / scale * 2.0;
@@ -350,7 +345,7 @@ class RainShader extends FlxShader
 				// vec3 fog = light * (0.5 + rainSum * 0.5);
 				// color = color / (1.0 + fog) + fog;
 
-				gl_FragColor = vec4(color, 1);
+				gl_FragColor = vec4(color, 1.0);
 			}
 		")
 

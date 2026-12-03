@@ -65,7 +65,7 @@ class ColorSwapShader extends FlxShader {
 
 			color = vec4(color.rgb / color.a, color.a);
 
-			mat4 colorMultiplier = mat4(0);
+			mat4 colorMultiplier = mat4(0.0);
 			colorMultiplier[0][0] = openfl_ColorMultiplierv.x;
 			colorMultiplier[1][1] = openfl_ColorMultiplierv.y;
 			colorMultiplier[2][2] = openfl_ColorMultiplierv.z;
@@ -136,7 +136,7 @@ class ColorSwapShader extends FlxShader {
 			if (awesomeOutline)
 			{
 				 // Outline bullshit?
-				vec2 size = vec2(3, 3);
+				vec2 size = vec2(3.0, 3.0);
 
 				if (color.a <= 0.5) {
 					float w = size.x / openfl_TextureSize.x;

@@ -51,7 +51,9 @@ class FlxShader extends OriginalFlxShader
 		@:privateAccess
 		var gl = __context.gl;
 
-		#if lime_opengles
+		#if winrt
+		var prefix = "";
+		#elseif lime_opengles
 		var prefix = "#version 300 es\n";
 		#else
 		var prefix = "#version 330\n";
@@ -69,7 +71,7 @@ class FlxShader extends OriginalFlxShader
 			+ "#endif\n\n";
 		#end
 
-		#if lime_opengles
+		#if (lime_opengles && !winrt)
 		prefix += 'out vec4 output_FragColor;\n';
 		var vertex = prefix
 			+ glVertexSource.replace("attribute", "in")
@@ -95,14 +97,23 @@ class FlxShader extends OriginalFlxShader
 			program = __context.createProgram(GLSL);
 
 			@:privateAccess
-			program.__glProgram = __createGLProgram(vertex, fragment);
+			try
+			{
+				program.__glProgram = __createGLProgram(vertex, fragment);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[FlxShader] Shader compilation failed: ' + e);
+				program.__glProgram = null;
+			}
 
 			@:privateAccess
-			if (save)
+			if (save && program.__glProgram != null)
 				__context.__programs.set(id, program);
 		}
 
-		if (program != null)
+		@:privateAccess
+		if (program != null && program.__glProgram != null)
 		{
 			@:privateAccess
 			glProgram = program.__glProgram;

@@ -62,6 +62,9 @@ class Main extends Sprite
 	public function new()
 	{
 		super();
+		#if winrt
+		lime.utils.Log.throwErrors = false;
+		#end
 		#if mobile
 		#if android
 		StorageUtil.requestPermissions();
