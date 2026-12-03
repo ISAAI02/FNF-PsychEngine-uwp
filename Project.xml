@@ -53,7 +53,7 @@
 	<window if="desktop" unless="winrt" orientation="landscape" fullscreen="false" resizable="true" vsync="false" />
 
 	<!--UWP / Xbox Series X|S-specific-->
-	<window if="winrt" orientation="landscape" fullscreen="true" resizable="true" vsync="true" allow-shaders="true" require-shaders="true" />
+	<window if="winrt" fps="120" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-shaders="true" require-shaders="true" />
 	<undefine name="lime-curl" if="winrt" />
 
 	<!--Mobile-specific-->

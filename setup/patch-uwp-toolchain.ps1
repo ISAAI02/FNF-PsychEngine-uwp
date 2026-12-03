@@ -300,6 +300,217 @@ if (Test-Path $sdlWindowCpp) {
     }
 }
 
+# 6c. Patch Lime mojoal.c & OpenALBindings.cpp:
+#     MojoAL left AL_SEC_OFFSET, AL_SAMPLE_OFFSET, and AL_BYTE_OFFSET unimplemented (FIXME("offsets")),
+#     causing FlxG.sound.music.time to read uninitialized stack memory (notes flying past at warp speed,
+#     instant auto-Game Over, TitleState beat desync, and Weekend 1 SpectralAnalyzer crash).
+$mojoalC = Join-Path $limeRoot "project\lib\mojoal\mojoal.c"
+if (Test-Path $mojoalC) {
+    $mojoText = [System.IO.File]::ReadAllText($mojoalC)
+    if (-not $mojoText.Contains("mojoal_get_source_offset")) {
+        $offsetHelpers = @'
+static void mojoal_set_source_offset(ALCcontext *ctx, ALsource *src, ALenum param, double val)
+{
+    if (val < 0.0) {
+        set_al_error(ctx, AL_INVALID_VALUE);
+        return;
+    }
+
+    SDL_AtomicLock(&src->lock);
+    if ((src->type == AL_STATIC) && (src->buffer != NULL)) {
+        const ALbuffer *buf = src->buffer;
+        if ((buf->channels > 0) && (buf->frequency > 0) && (buf->len > 0)) {
+            const int int_fs = buf->channels * (int) sizeof (float);
+            const int caller_bps = (buf->bits > 0) ? (buf->bits / 8) : (int) sizeof (float);
+            const int caller_fs = buf->channels * caller_bps;
+            ALint frame = 0;
+            ALsizei byte_off = 0;
+
+            if (param == AL_SEC_OFFSET) {
+                frame = (ALint) (val * (double) buf->frequency);
+            } else if (param == AL_SAMPLE_OFFSET) {
+                frame = (ALint) val;
+            } else if (param == AL_BYTE_OFFSET) {
+                frame = (caller_fs > 0) ? ((ALint) val / caller_fs) : 0;
+            }
+
+            if (frame < 0) {
+                frame = 0;
+            }
+            byte_off = (ALsizei) (frame * int_fs);
+            if (byte_off >= buf->len) {
+                byte_off = (buf->len >= int_fs) ? (buf->len - int_fs) : 0;
+            }
+
+            if (src->stream) {
+                SDL_AudioStreamClear(src->stream);
+            }
+            src->offset = byte_off;
+            if ((src->state != AL_PLAYING) && (src->state != AL_PAUSED)) {
+                src->offset_latched = AL_TRUE;
+            }
+        }
+    } else if (src->type == AL_STREAMING) {
+        if ((val == 0.0) && (src->state != AL_PLAYING)) {
+            src->offset = 0;
+            if (src->stream) {
+                SDL_AudioStreamClear(src->stream);
+            }
+        }
+    }
+    SDL_AtomicUnlock(&src->lock);
+}
+
+static void mojoal_get_source_offset(ALCcontext *ctx, ALsource *src, ALenum param, ALfloat *out_f, ALint *out_i)
+{
+    double sec_off = 0.0;
+    ALint sample_off = 0;
+    ALint byte_off = 0;
+
+    SDL_AtomicLock(&src->lock);
+    if ((src->state == AL_PLAYING) || (src->state == AL_PAUSED) || ((src->state == AL_INITIAL) && src->offset_latched)) {
+        if ((src->type == AL_STATIC) && (src->buffer != NULL)) {
+            const ALbuffer *buf = src->buffer;
+            if ((buf->channels > 0) && (buf->frequency > 0) && (buf->len > 0)) {
+                const int int_fs = buf->channels * (int) sizeof (float);
+                const int caller_bps = (buf->bits > 0) ? (buf->bits / 8) : (int) sizeof (float);
+                int cur_bytes = (int) src->offset;
+
+                if (src->stream && ctx->device && (ctx->device->frequency > 0)) {
+                    const int avail_out = SDL_AudioStreamAvailable(src->stream);
+                    if (avail_out > 0) {
+                        const int avail_frames = avail_out / int_fs;
+                        const int unconsumed_in = (int) (((double) avail_frames * (double) buf->frequency) / (double) ctx->device->frequency);
+                        cur_bytes -= unconsumed_in * int_fs;
+                    }
+                }
+                if (cur_bytes < 0) {
+                    cur_bytes = 0;
+                }
+                if (cur_bytes > buf->len) {
+                    cur_bytes = buf->len;
+                }
+
+                sample_off = (ALint) (cur_bytes / int_fs);
+                byte_off = sample_off * buf->channels * caller_bps;
+                sec_off = (double) sample_off / (double) buf->frequency;
+            }
+        } else if ((src->type == AL_STREAMING) && (src->queue_channels > 0) && (src->queue_frequency > 0)) {
+            const int int_fs = src->queue_channels * (int) sizeof (float);
+            int caller_bps = 2;
+            Sint64 total_int_bytes = 0;
+            BufferQueueItem *item;
+
+            obtain_newly_queued_buffers(&src->buffer_queue);
+            SDL_AtomicLock(&src->buffer_queue_lock);
+            obtain_newly_queued_buffers(&src->buffer_queue_processed);
+            for (item = src->buffer_queue_processed.head; item != NULL; item = (BufferQueueItem *) item->next) {
+                if (item->buffer) {
+                    total_int_bytes += (Sint64) item->buffer->len;
+                    if (item->buffer->bits > 0) {
+                        caller_bps = item->buffer->bits / 8;
+                    }
+                }
+            }
+            SDL_AtomicUnlock(&src->buffer_queue_lock);
+
+            if (src->buffer_queue.head && src->buffer_queue.head->buffer && (src->buffer_queue.head->buffer->bits > 0)) {
+                caller_bps = src->buffer_queue.head->buffer->bits / 8;
+            }
+
+            total_int_bytes += (Sint64) src->offset;
+            if (src->stream && ctx->device && (ctx->device->frequency > 0)) {
+                const int avail_out = SDL_AudioStreamAvailable(src->stream);
+                if (avail_out > 0) {
+                    const int avail_frames = avail_out / int_fs;
+                    const Sint64 unconsumed_in = (Sint64) (((double) avail_frames * (double) src->queue_frequency) / (double) ctx->device->frequency);
+                    total_int_bytes -= unconsumed_in * (Sint64) int_fs;
+                }
+            }
+            if (total_int_bytes < 0) {
+                total_int_bytes = 0;
+            }
+
+            sample_off = (ALint) (total_int_bytes / (Sint64) int_fs);
+            byte_off = sample_off * src->queue_channels * caller_bps;
+            sec_off = (double) sample_off / (double) src->queue_frequency;
+        }
+    }
+    SDL_AtomicUnlock(&src->lock);
+
+    if (out_f) {
+        if (param == AL_SEC_OFFSET) *out_f = (ALfloat) sec_off;
+        else if (param == AL_SAMPLE_OFFSET) *out_f = (ALfloat) sample_off;
+        else *out_f = (ALfloat) byte_off;
+    }
+    if (out_i) {
+        if (param == AL_SEC_OFFSET) *out_i = (ALint) sec_off;
+        else if (param == AL_SAMPLE_OFFSET) *out_i = sample_off;
+        else *out_i = byte_off;
+    }
+}
+
+void alSourcefv(ALuint name, ALenum param, const ALfloat *values)
+'@
+        $mojoText = $mojoText.Replace("void alSourcefv(ALuint name, ALenum param, const ALfloat *values)", $offsetHelpers.Trim())
+
+        # Replace the 4 FIXME("offsets") blocks in alSourcefv, alSourceiv, alGetSourcefv, alGetSourceiv:
+        $reSetOffsets = '(void alSource[fi]v\([\s\S]*?case AL_SEC_OFFSET:\s*case AL_SAMPLE_OFFSET:\s*case AL_BYTE_OFFSET:\s*)FIXME\("offsets"\);\s*break;'
+        $mojoText = [regex]::Replace($mojoText, $reSetOffsets, '$1mojoal_set_source_offset(ctx, src, param, (double) *values); return;')
+
+        $reGetFloatOffsets = '(void alGetSourcefv\([\s\S]*?case AL_SEC_OFFSET:\s*case AL_SAMPLE_OFFSET:\s*case AL_BYTE_OFFSET:\s*)FIXME\("offsets"\);\s*break;'
+        $mojoText = [regex]::Replace($mojoText, $reGetFloatOffsets, '$1mojoal_get_source_offset(ctx, src, param, values, NULL); return;')
+
+        $reGetIntOffsets = '(void alGetSourceiv\([\s\S]*?case AL_SEC_OFFSET:\s*case AL_SAMPLE_OFFSET:\s*case AL_BYTE_OFFSET:\s*)FIXME\("offsets"\);\s*break;[^\r\n]*'
+        $mojoText = [regex]::Replace($mojoText, $reGetIntOffsets, '$1mojoal_get_source_offset(ctx, src, param, NULL, values); return;')
+
+        # Also clear resampler stream & latched offset on source_stop and source_rewind:
+        $mojoText = $mojoText.Replace(
+            "source_mark_all_buffers_processed(src);`n            src->state = AL_STOPPED;",
+            "source_mark_all_buffers_processed(src);`n            src->state = AL_STOPPED;`n            src->offset = 0;`n            src->offset_latched = AL_FALSE;`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+        )
+        $mojoText = $mojoText.Replace(
+            "source_mark_all_buffers_processed(src);`r`n            src->state = AL_STOPPED;",
+            "source_mark_all_buffers_processed(src);`r`n            src->state = AL_STOPPED;`r`n            src->offset = 0;`r`n            src->offset_latched = AL_FALSE;`r`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+        )
+        $mojoText = $mojoText.Replace(
+            "src->state = AL_INITIAL;`n        src->offset = 0;",
+            "src->state = AL_INITIAL;`n        src->offset = 0;`n        src->offset_latched = AL_FALSE;`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+        )
+        $mojoText = $mojoText.Replace(
+            "src->state = AL_INITIAL;`r`n        src->offset = 0;",
+            "src->state = AL_INITIAL;`r`n        src->offset = 0;`r`n        src->offset_latched = AL_FALSE;`r`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+        )
+
+        [System.IO.File]::WriteAllText($mojoalC, $mojoText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $mojoalC -> implemented AL_SEC_OFFSET, AL_SAMPLE_OFFSET, and AL_BYTE_OFFSET (get & set)"
+    }
+}
+
+$oalBindingsCpp = Join-Path $limeRoot "project\src\media\openal\OpenALBindings.cpp"
+if (Test-Path $oalBindingsCpp) {
+    $oalText = [System.IO.File]::ReadAllText($oalBindingsCpp)
+    $oalText = $oalText.Replace("ALfloat data;", "ALfloat data = 0.0f;")
+    $oalText = $oalText.Replace("ALint data;", "ALint data = 0;")
+    [System.IO.File]::WriteAllText($oalBindingsCpp, $oalText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "[Patched] $oalBindingsCpp -> zero-initialized stack return variables in lime_al_get_sourcef/i"
+}
+
+# 6d. Patch SDL_winrtapp_direct3d.cpp:
+#     Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
+#     navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
+$sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
+if (Test-Path $sdlWinrtAppCpp) {
+    $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
+    $oldBackCheck = 'if (SDL_GetHintBoolean(SDL_HINT_WINRT_HANDLE_BACK_BUTTON, SDL_FALSE)) {'
+    $newBackCheck = 'if (SDL_TRUE) {'
+    if ($appText.Contains($oldBackCheck)) {
+        $appText = $appText.Replace($oldBackCheck, $newBackCheck)
+        [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWinrtAppCpp -> Xbox controller B button BackRequested always Handled=true"
+    }
+}
+
 # 7. Patch HXCPP msvc-toolchain.xml:
 #    - Ensure /ZW uses /MD dynamic UWP CRT
 #    - Link WindowsApp.lib instead of desktop user32.lib/kernel32.lib so Xbox Series OS loads API sets cleanly

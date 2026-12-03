@@ -473,7 +473,7 @@ class PhillyStreets extends BaseStage
 		{
 			switch(noteType)
 			{
-				case 'weekend-1-kickcan':
+				case 'weekend-1-lightcan', 'weekend-1-kickcan', 'weekend-1-kneecan':
 					createCan();
 				case 'weekend-1-cockgun':
 					precacheCasing();
@@ -894,7 +894,7 @@ class PhillyStreets extends BaseStage
 				dad.holdTimer = 0;
 				dad.playAnim('lightCan', true);
 				dad.specialAnim = true;
-				lightCanSnd.play(true, sndTime - 65);
+				if(lightCanSnd != null) lightCanSnd.play(true, Math.max(0, sndTime - 65));
 				
 				game.isCameraOnForcedPos = true;
 				game.defaultCamZoom += 0.1;
@@ -905,8 +905,8 @@ class PhillyStreets extends BaseStage
 				dad.holdTimer = 0;
 				dad.playAnim('kickCan', true);
 				dad.specialAnim = true;
-				kickCanSnd.play(true, sndTime - 50);
-				spraycan.playCanStart();
+				if(kickCanSnd != null) kickCanSnd.play(true, Math.max(0, sndTime - 50));
+				if(spraycan != null) spraycan.playCanStart();
 				camFollow.x += 250;
 				game.cameraSpeed = 1.5;
 				game.defaultCamZoom -= 0.1;
@@ -920,7 +920,7 @@ class PhillyStreets extends BaseStage
 				dad.holdTimer = 0;
 				dad.playAnim('kneeCan', true);
 				dad.specialAnim = true;
-				kneeCanSnd.play(true, sndTime - 22);
+				if(kneeCanSnd != null) kneeCanSnd.play(true, Math.max(0, sndTime - 22));
 		}
 	}
 	

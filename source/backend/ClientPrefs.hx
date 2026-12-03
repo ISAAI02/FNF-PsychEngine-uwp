@@ -17,7 +17,7 @@ import states.TitleState;
 	public var wideScreen:Bool = false;
 	public var hitboxType:String = "Gradient";
 	public var popUpRating:Bool = true;
-	public var vsync:Bool = #if winrt true #else false #end;
+	public var vsync:Bool = false;
 	public var gameOverVibration:Bool = false;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 1.0;
@@ -40,7 +40,7 @@ import states.TitleState;
 	public var lowQuality:Bool = false;
 	public var shaders:Bool = true;
 	public var cacheOnGPU:Bool = #if !switch false #else true #end; // GPU Caching made by Raltyro
-	public var framerate:Int = 60;
+	public var framerate:Int = #if winrt 120 #else 60 #end;
 	public var camZooms:Bool = true;
 	public var hideHud:Bool = false;
 	public var noteOffset:Int = 0;
@@ -227,8 +227,21 @@ class ClientPrefs {
 
 		if(FlxG.save.data.framerate == null) {
 			final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
-			data.framerate = Std.int(FlxMath.bound(refreshRate, 60, 240));
+			data.framerate = Std.int(FlxMath.bound(refreshRate, #if winrt 120 #else 60 #end, 240));
 		}
+		#if winrt
+		if(FlxG.save.data.uwp120Migrated == null) {
+			data.framerate = 120;
+			data.vsync = false;
+			FlxG.save.data.framerate = 120;
+			FlxG.save.data.vsync = false;
+			FlxG.save.data.uwp120Migrated = true;
+			FlxG.save.flush();
+		}
+		if (FlxG.stage != null && FlxG.stage.window != null) {
+			FlxG.stage.window.vsync = data.vsync;
+		}
+		#end
 		#end
 
 		if (data.fpsRework)
@@ -245,6 +258,10 @@ class ClientPrefs {
 				FlxG.drawFramerate = data.framerate;
 				FlxG.updateFramerate = data.framerate;
 			}
+			#if winrt
+			if (FlxG.stage != null && FlxG.stage.window != null)
+				FlxG.stage.window.frameRate = data.framerate;
+			#end
 		}
 
 		if(FlxG.save.data.gameplaySettings != null)

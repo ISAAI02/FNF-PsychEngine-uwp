@@ -103,6 +103,10 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 				FlxG.updateFramerate = ClientPrefs.data.framerate;
 			}
 		}
+		#if winrt
+		if (FlxG.stage != null && FlxG.stage.window != null)
+			FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
+		#end
 	}
 
 	override function changeSelection(change:Int = 0)

@@ -89,9 +89,17 @@ class ABotSpeaker extends FlxSpriteGroup
 	override function update(elapsed:Float):Void
 	{
 		super.update(elapsed);
-		if(analyzer == null) return;
+		if(analyzer == null || snd == null || !snd.playing || snd.time < 0 || snd.time >= snd.length) return;
 
-		levels = analyzer.getLevels(levels);
+		try
+		{
+			levels = analyzer.getLevels(levels);
+		}
+		catch (e:Dynamic)
+		{
+			return;
+		}
+		if (levels == null) return;
 		var oldLevelMax = levelMax;
 		levelMax = 0;
 		for (i in 0...Std.int(Math.min(vizSprites.length, levels.length)))
@@ -121,13 +129,26 @@ class ABotSpeaker extends FlxSpriteGroup
 	public function initAnalyzer()
 	{
 		@:privateAccess
-		analyzer = new SpectralAnalyzer(snd._channel.__audioSource, 7, 0.1, 40);
-	
-		#if !web
-		// On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
-		// So we want to manually change it!
-		analyzer.fftN = 256;
-		#end
+		try
+		{
+			if (snd == null || snd._channel == null || snd._channel.__audioSource == null
+				|| snd._channel.__audioSource.buffer == null || snd._channel.__audioSource.buffer.data == null)
+			{
+				analyzer = null;
+				return;
+			}
+			analyzer = new SpectralAnalyzer(snd._channel.__audioSource, 7, 0.1, 40);
+		
+			#if !web
+			// On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
+			// So we want to manually change it!
+			analyzer.fftN = 256;
+			#end
+		}
+		catch (e:Dynamic)
+		{
+			analyzer = null;
+		}
 	}
 	#end
 

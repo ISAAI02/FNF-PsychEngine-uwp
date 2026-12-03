@@ -38,7 +38,7 @@ class Main extends Sprite
 		width: 1280, // WINDOW width
 		height: 720, // WINDOW height
 		initialState: TitleState, // initial game state
-		framerate: 60, // default framerate
+		framerate: #if winrt 120 #else 60 #end, // default framerate
 		skipSplash: true, // if the default flixel splash screen should be skipped
 		startFullscreen: #if winrt true #else false #end // start fullscreen on Xbox Series / UWP
 	};
