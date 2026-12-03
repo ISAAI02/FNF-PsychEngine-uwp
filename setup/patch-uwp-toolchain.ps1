@@ -62,14 +62,69 @@ if (Test-Path $sdlFilesXml) {
     }
 }
 
-# 3. Patch Lime Build.xml: link xinputuap.lib instead of desktop Xinput.lib on winrt
+# 3. Patch Lime Build.xml, include.xml, and lib/harfbuzz/files.xml:
+#    - link xinputuap.lib instead of desktop Xinput.lib on winrt
+#    - enable LIME_HARFBUZZ on winrt (fixes 0xC0000005 NULL lime_hb_ft_font_create_referenced crash when rendering text!)
+#    - disable Win32 Uniscribe/DirectWrite/mmap in HarfBuzz on winrt and map C++/CX 'generic' keyword via __identifier(generic)
+#    - unset lime-curl on winrt so zero NULL CFFI pointers remain
+$limeIncludeXml = Join-Path $limeRoot "include.xml"
+if (Test-Path $limeIncludeXml) {
+    $incText = [System.IO.File]::ReadAllText($limeIncludeXml)
+    $oldCurlDef = '<define name="lime-curl" unless="lime-console || lime-switch || emscripten || flash || html5" />'
+    $newCurlDef = '<define name="lime-curl" unless="lime-console || lime-switch || emscripten || flash || html5 || winrt" />'
+    if ($incText.Contains($oldCurlDef)) {
+        $incText = $incText.Replace($oldCurlDef, $newCurlDef)
+        [System.IO.File]::WriteAllText($limeIncludeXml, $incText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $limeIncludeXml -> disabled lime-curl define on winrt"
+    }
+}
+
 $limeBuildXml = Join-Path $limeRoot "project\Build.xml"
 if (Test-Path $limeBuildXml) {
     $buildText = [System.IO.File]::ReadAllText($limeBuildXml)
+    $modifiedBuild = $false
+
     if ($buildText.Contains('<lib name="Xinput.lib" if="winrt" />')) {
         $buildText = $buildText.Replace('<lib name="Xinput.lib" if="winrt" />', '<lib name="xinputuap.lib" if="winrt" />')
+        $modifiedBuild = $true
+    }
+    if ($buildText.Contains('<set name="LIME_HARFBUZZ" value="1" unless="winrt" />')) {
+        $buildText = $buildText.Replace('<set name="LIME_HARFBUZZ" value="1" unless="winrt" />', '<set name="LIME_HARFBUZZ" value="1" />')
+        $modifiedBuild = $true
+    }
+    if ($buildText.Contains('<compilerflag value="-DLIME_HARFBUZZ" />') -and -not $buildText.Contains('__identifier(generic)')) {
+        $buildText = $buildText.Replace('<compilerflag value="-DLIME_HARFBUZZ" />', "<compilerflag value=`"-DLIME_HARFBUZZ`" />`r`n`t`t`t`t<compilerflag value=`"-Dgeneric=__identifier(generic)`" if=`"winrt`" />")
+        $modifiedBuild = $true
+    }
+    if ($buildText.Contains('<lib name="usp10.lib" if="LIME_HARFBUZZ" />')) {
+        $buildText = $buildText.Replace('<lib name="usp10.lib" if="LIME_HARFBUZZ" />', '<lib name="usp10.lib" if="LIME_HARFBUZZ" unless="winrt" />')
+        $buildText = $buildText.Replace('<lib name="rpcrt4.lib" if="LIME_HARFBUZZ" />', '<lib name="rpcrt4.lib" if="LIME_HARFBUZZ" unless="winrt" />')
+        $modifiedBuild = $true
+    }
+
+    if ($modifiedBuild) {
         [System.IO.File]::WriteAllText($limeBuildXml, $buildText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $limeBuildXml -> switched Xinput.lib to xinputuap.lib"
+        Write-Host "[Patched] $limeBuildXml -> enabled LIME_HARFBUZZ & xinputuap.lib on winrt"
+    }
+}
+
+$hbFilesXml = Join-Path $limeRoot "project\lib\harfbuzz\files.xml"
+if (Test-Path $hbFilesXml) {
+    $hbText = [System.IO.File]::ReadAllText($hbFilesXml)
+    $hbModified = $false
+
+    if (-not $hbText.Contains("-DHB_NO_MMAP")) {
+        $hbText = $hbText.Replace('<compilerflag value="-DHB_NO_MT" />', "<compilerflag value=`"-DHB_NO_MT`" />`r`n`t`t<compilerflag value=`"-DHB_NO_MMAP`" if=`"winrt`" />`r`n`t`t<compilerflag value=`"-Dgeneric=__identifier(generic)`" if=`"winrt`" />")
+        $hbText = $hbText.Replace('<compilerflag value="-DHAVE_UNISCRIBE" if="windows" />', '<compilerflag value="-DHAVE_UNISCRIBE" if="windows" unless="winrt" />')
+        $hbText = $hbText.Replace('<compilerflag value="-DHAVE_DIRECTWRITE" if="windows HXCPP_M64" />', '<compilerflag value="-DHAVE_DIRECTWRITE" if="windows HXCPP_M64" unless="winrt" />')
+        $hbText = $hbText.Replace('<file name="${NATIVE_TOOLKIT_PATH}/harfbuzz/src/hb-uniscribe.cc" if="windows" />', '<file name="${NATIVE_TOOLKIT_PATH}/harfbuzz/src/hb-uniscribe.cc" if="windows" unless="winrt" />')
+        $hbText = $hbText.Replace('<file name="${NATIVE_TOOLKIT_PATH}/harfbuzz/src/hb-directwrite.cc" if="windows HXCPP_M64" />', '<file name="${NATIVE_TOOLKIT_PATH}/harfbuzz/src/hb-directwrite.cc" if="windows HXCPP_M64" unless="winrt" />')
+        $hbModified = $true
+    }
+
+    if ($hbModified) {
+        [System.IO.File]::WriteAllText($hbFilesXml, $hbText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $hbFilesXml -> configured portable FreeType+OT HarfBuzz build for winrt"
     }
 }
 

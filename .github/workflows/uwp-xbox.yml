@@ -110,6 +110,14 @@ jobs:
           path: C:\haxelib
           key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
 
+      - name: Cache Compiled HXCPP Game Objects
+        uses: actions/cache@v4
+        with:
+          path: export/release/winrt/obj
+          key: uwp-psych-obj-v1-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**') }}
+          restore-keys: |
+            uwp-psych-obj-v1-
+
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh
         run: |
