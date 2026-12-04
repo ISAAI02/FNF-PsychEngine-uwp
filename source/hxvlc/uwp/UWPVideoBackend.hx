@@ -77,18 +77,18 @@ static std::wstring Utf8ToWide(const char* s)
 	if (!s || !*s) return std::wstring();
 	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
 	if (n <= 1) return std::wstring();
-	std::wstring w((size_t)(n - 1), L\'\\0\');
+	std::wstring w((size_t)(n - 1), (wchar_t)0);
 	MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
 	return w;
 }
 
 static Platform::String^ GuessMimeType(const std::wstring& path)
 {
-	size_t dot = path.find_last_of(L\'.\');
+	size_t dot = path.find_last_of((wchar_t)46);
 	if (dot != std::wstring::npos) {
 		std::wstring ext = path.substr(dot);
 		for (auto& ch : ext) {
-			if (ch >= L\'A\' && ch <= L\'Z\') ch = (wchar_t)(ch - L\'A\' + L\'a\');
+			if (ch >= (wchar_t)65 && ch <= (wchar_t)90) ch = (wchar_t)(ch - 65 + 97);
 		}
 		if (ext == L".webm") return L"video/webm";
 		if (ext == L".mov")  return L"video/quicktime";
@@ -418,14 +418,14 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 		}
 	}
 
-	// Check if drive-letter path (e.g. D:/xbox/mods/... or C:\Users\...)
-	bool isDrivePath = (wpath.size() >= 2 && wpath[1] == L\':\');
+	// Check if drive-letter path (e.g. D:/xbox/mods/... or E:/xbox/mods/...)
+	bool isDrivePath = (wpath.size() >= 2 && wpath[1] == (wchar_t)58);
 	if (!isDrivePath) {
 		// Packaged .appx asset path -> normalize to ms-appx:///...
 		std::wstring rel = wpath;
-		for (auto& c : rel) { if (c == L\'\\\\\') c = L\'/\'; }
+		for (auto& c : rel) { if (c == (wchar_t)92) c = (wchar_t)47; }
 		while (rel.rfind(L"./", 0) == 0) rel.erase(0, 2);
-		while (!rel.empty() && rel[0] == L\'/\') rel.erase(0, 1);
+		while (!rel.empty() && rel[0] == (wchar_t)47) rel.erase(0, 1);
 		std::wstring uriStr = L"ms-appx:///" + rel;
 		try {
 			auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(uriStr.c_str()));
@@ -444,7 +444,7 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	// External USB / LocalFolder drive path: open asynchronously on an MTA std::thread
 	// so the UI CoreWindow thread never blocks!
 	std::wstring winPath = wpath;
-	for (auto& c : winPath) { if (c == L\'/\') c = L\'\\\\\'; }
+	for (auto& c : winPath) { if (c == (wchar_t)47) c = (wchar_t)92; }
 	std::weak_ptr<PlayerSlot> weakSlot = slot;
 
 	std::thread([weakSlot, winPath]() {

@@ -59,10 +59,10 @@ static std::string WideToUtf8Slash(const std::wstring& w)
 	if (w.empty()) return std::string();
 	int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
 	if (n <= 1) return std::string();
-	std::string s((size_t)(n - 1), \'\\0\');
+	std::string s((size_t)(n - 1), (char)0);
 	WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr);
-	for (auto& ch : s) { if (ch == \'\\\\\') ch = \'/\'; }
-	if (!s.empty() && s.back() != \'/\') s.push_back(\'/\');
+	for (auto& ch : s) { if (ch == (char)92) ch = (char)47; }
+	if (!s.empty() && s.back() != (char)47) s.push_back((char)47);
 	return s;
 }
 
@@ -70,8 +70,8 @@ static bool CanWin32EnumDir(const std::wstring& dirPath)
 {
 	if (dirPath.empty()) return false;
 	std::wstring pattern = dirPath;
-	if (pattern.back() != L\'\\\\\' && pattern.back() != L\'/\') pattern += L\'\\\\\';
-	pattern += L\'*\';
+	if (pattern.back() != (wchar_t)92 && pattern.back() != (wchar_t)47) pattern += (wchar_t)92;
+	pattern += (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
 	if (h == INVALID_HANDLE_VALUE) return false;
