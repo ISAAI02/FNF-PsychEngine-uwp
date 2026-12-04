@@ -1134,6 +1134,14 @@ if errorlevel 1 exit /b 1
             )
             $lcModified = $true
         }
+        if ($lcText.Contains("::String(LUA_VERSION)")) {
+            $lcText = $lcText.Replace("::String(LUA_VERSION)", "::String((const char*)LUA_VERSION)")
+            $lcModified = $true
+        }
+        if ($lcText.Contains("::String(LUAJIT_VERSION)")) {
+            $lcText = $lcText.Replace("::String(LUAJIT_VERSION)", "::String((const char*)LUAJIT_VERSION)")
+            $lcModified = $true
+        }
         foreach ($intField in @("linedefined", "lastlinedefined", "currentline", "nups")) {
             if ($lcText.Contains("dbg.$intField != NULL")) {
                 $lcText = $lcText.Replace("dbg.$intField != NULL", "dbg.$intField != 0")
