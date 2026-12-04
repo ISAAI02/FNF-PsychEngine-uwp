@@ -1116,7 +1116,7 @@ if errorlevel 1 exit /b 1
         if (-not $lhText.Contains("lua_uwp51")) {
             $lhText = $lhText.Replace(
                 '#include "../lib/lua/src/lua.hpp"',
-                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
+                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/lua-5.1.5/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
             )
             [System.IO.File]::WriteAllText($lincLuaH, $lhText, [System.Text.UTF8Encoding]::new($false))
             Write-Host "[Patched] $lincLuaH -> use lua_uwp51 headers on HX_WINRT"
@@ -1130,7 +1130,7 @@ if errorlevel 1 exit /b 1
         if (-not $lcText.Contains("lua_uwp51")) {
             $lcText = $lcText.Replace(
                 '#include "../lib/lua/src/lua.hpp"',
-                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
+                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/lua-5.1.5/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
             )
             $lcModified = $true
         }
