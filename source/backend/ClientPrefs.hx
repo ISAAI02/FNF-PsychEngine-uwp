@@ -40,7 +40,7 @@ import states.TitleState;
 	public var lowQuality:Bool = false;
 	public var shaders:Bool = true;
 	public var cacheOnGPU:Bool = #if !switch false #else true #end; // GPU Caching made by Raltyro
-	public var framerate:Int = #if winrt 120 #else 60 #end;
+	public var framerate:Int = 60;
 	public var camZooms:Bool = true;
 	public var hideHud:Bool = false;
 	public var noteOffset:Int = 0;
@@ -227,15 +227,15 @@ class ClientPrefs {
 
 		if(FlxG.save.data.framerate == null) {
 			final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
-			data.framerate = Std.int(FlxMath.bound(refreshRate, #if winrt 120 #else 60 #end, 240));
+			data.framerate = #if winrt 60 #else Std.int(FlxMath.bound(refreshRate, 60, 240)) #end;
 		}
 		#if winrt
-		if(FlxG.save.data.uwp120Migrated == null) {
-			data.framerate = 120;
+		if(FlxG.save.data.uwpDefault60 == null) {
+			data.framerate = 60;
 			data.vsync = false;
-			FlxG.save.data.framerate = 120;
+			FlxG.save.data.framerate = 60;
 			FlxG.save.data.vsync = false;
-			FlxG.save.data.uwp120Migrated = true;
+			FlxG.save.data.uwpDefault60 = true;
 			FlxG.save.flush();
 		}
 		if (FlxG.stage != null && FlxG.stage.window != null) {

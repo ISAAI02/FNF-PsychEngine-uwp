@@ -99,8 +99,10 @@ class FlxInternalVideo extends hxvlc.openfl.Video
 		#end
 
 		inBackground = false;
+		#if !winrt
 		if (videoOutput != null && !videoOutput.disposed)
 			videoOutput.suspended = false;
+		#end
 
 		if (resumeOnFocus)
 		{
@@ -119,8 +121,10 @@ class FlxInternalVideo extends hxvlc.openfl.Video
 		#end
 
 		inBackground = true;
+		#if !winrt
 		if (videoOutput != null)
 			videoOutput.suspended = true;
+		#end
 
 		if (isPlaying)
 		{

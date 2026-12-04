@@ -114,9 +114,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: export/release/winrt/obj
-          key: uwp-psych-obj-v1-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**') }}
+          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**') }}
           restore-keys: |
-            uwp-psych-obj-v1-
+            uwp-psych-obj-v2-
 
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh
@@ -155,6 +155,8 @@ jobs:
             - **Paquete principal para Xbox Dev Mode**: `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`
             - **Dependencia Xbox Device Portal**: `Microsoft.VCLibs.x64.14.00.appx`
             - **Credenciales de firma**: `PsychEngineUWP_Key.pfx` / `PsychEngineUWP_Key.cer` (Password: `psychengine`)
+            - **Mods por USB**: Crea la carpeta `xbox/mods` en tu memoria USB y coloca dentro las carpetas de tus mods (`<USB>:/xbox/mods/<NombreDelMod>`).
+            - **Novedades**: Videos nativos Xbox con API `hxvlc` (`FlxVideoSprite` / `FlxVideo`), remapeo completo de botones del mando Xbox, contador FPS visible y soporte real de **120 FPS** (60 FPS por defecto).
           files: |
             export/uwp-xbox/FNF-PsychEngine-UWP_1.0.4.0_x64.appx
             export/uwp-xbox/Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx

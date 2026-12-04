@@ -160,7 +160,8 @@ class Mods
 
 		#if MODS_ALLOWED
 		try {
-			for (mod in CoolUtil.coolTextFile(#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt'))
+			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #elseif android StorageUtil.getExternalStorageDirectory() + 'modsList.txt' #else Sys.getCwd() + 'modsList.txt' #end;
+			for (mod in CoolUtil.coolTextFile(modsListFile))
 			{
 				//trace('Mod: $mod');
 				if(mod.trim().length < 1) continue;
@@ -182,12 +183,16 @@ class Mods
 	private static function updateModList()
 	{
 		#if MODS_ALLOWED
+		#if winrt
+		StorageUtil.refreshUSBModsRoot(true);
+		#end
 		Paths.clearDirCache();
 		// Find all that are already ordered
 		var list:Array<Array<Dynamic>> = [];
 		var added:Array<String> = [];
 		try {
-			for (mod in CoolUtil.coolTextFile(#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt'))
+			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #elseif android StorageUtil.getExternalStorageDirectory() + 'modsList.txt' #else Sys.getCwd() + 'modsList.txt' #end;
+			for (mod in CoolUtil.coolTextFile(modsListFile))
 			{
 				var dat:Array<String> = mod.split("|");
 				var folder:String = dat[0];
@@ -221,7 +226,17 @@ class Mods
 			fileStr += values[0] + '|' + (values[1] ? '1' : '0');
 		}
 
+		#if winrt
+		try {
+			File.saveContent(StorageUtil.getModsListPath(), fileStr);
+		} catch(e:Dynamic) { trace(e); }
+		try {
+			if (FileSystem.exists(Paths.mods()))
+				File.saveContent(StorageUtil.getExternalStorageDirectory() + 'modsList.txt', fileStr);
+		} catch(e:Dynamic) {}
+		#else
 		File.saveContent(#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt', fileStr);
+		#end
 		updatedOnState = true;
 		Paths.clearDirCache();
 		//trace('Saved modsList.txt');

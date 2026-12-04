@@ -243,6 +243,35 @@ if (Test-Path $sdlSystemCpp) {
     $sdlSysText = $sdlSysText.Replace("Windows::Storage::KnownFolders::HomeGroup", "Windows::Storage::ApplicationData::Current->LocalFolder")
     $sdlSysText = $sdlSysText.Replace("Windows::Storage::KnownFolders::DocumentsLibrary", "Windows::Storage::ApplicationData::Current->LocalFolder")
     $sdlSysText = $sdlSysText.Replace("#ifndef HX_WINDOWS", "#if !defined(HX_WINDOWS) || defined(HX_WINRT)")
+    if (-not $sdlSysText.Contains("qpcInvFreqMs")) {
+        $oldGetTimer = @"
+	double System::GetTimer () {
+
+		return SDL_GetTicks ();
+
+	}
+"@
+        $newGetTimer = @"
+	double System::GetTimer () {
+
+		#ifdef HX_WINRT
+		static Uint64 qpcStart = 0;
+		static double qpcInvFreqMs = 0.0;
+		if (qpcInvFreqMs == 0.0) {
+			Uint64 freq = SDL_GetPerformanceFrequency ();
+			if (freq == 0) freq = 1000;
+			qpcInvFreqMs = 1000.0 / (double)freq;
+			qpcStart = SDL_GetPerformanceCounter ();
+		}
+		return (double)(SDL_GetPerformanceCounter () - qpcStart) * qpcInvFreqMs;
+		#else
+		return SDL_GetTicks ();
+		#endif
+
+	}
+"@
+        $sdlSysText = [regex]::Replace($sdlSysText, 'double\s+System::GetTimer\s*\(\)\s*\{\s*return\s+SDL_GetTicks\s*\(\);\s*\}', $newGetTimer.Trim())
+    }
     [System.IO.File]::WriteAllText($sdlSystemCpp, $sdlSysText, [System.Text.UTF8Encoding]::new($false))
     Write-Host "[Patched] $sdlSystemCpp -> Xbox LocalFolder & SDL_RWops asset I/O enabled for HX_WINRT"
 }
@@ -497,17 +526,209 @@ if (Test-Path $oalBindingsCpp) {
 }
 
 # 6d. Patch SDL_winrtapp_direct3d.cpp:
-#     Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
-#     navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
+#     - Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
+#       navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
+#     - Request 120Hz SDR HDMI display mode via HdmiDisplayInformation on Xbox Series X|S when connected
+#       to a 120Hz TV/monitor (UWP apps on Xbox otherwise default HDMI output down to 60Hz).
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
+    $appModified = $false
+
     $oldBackCheck = 'if (SDL_GetHintBoolean(SDL_HINT_WINRT_HANDLE_BACK_BUTTON, SDL_FALSE)) {'
     $newBackCheck = 'if (SDL_TRUE) {'
     if ($appText.Contains($oldBackCheck)) {
         $appText = $appText.Replace($oldBackCheck, $newBackCheck)
+        $appModified = $true
+    }
+
+    $hintAnchor = 'SDL_AddHintCallback(SDL_HINT_ORIENTATIONS, WINRT_SetDisplayOrientationsPreference, NULL);'
+    if ($appText.Contains($hintAnchor) -and -not $appText.Contains("HdmiDisplayInformation::GetForCurrentView")) {
+        $hdmi120Block = @'
+    SDL_AddHintCallback(SDL_HINT_ORIENTATIONS, WINRT_SetDisplayOrientationsPreference, NULL);
+
+#if NTDDI_VERSION >= NTDDI_WIN10
+    try {
+        auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+        if (hdmi != nullptr) {
+            auto cur = hdmi->GetCurrentDisplayMode();
+            if (cur != nullptr && cur->RefreshRate < 118.0) {
+                Windows::Graphics::Display::Core::HdmiDisplayMode^ bestMode = nullptr;
+                int bestScore = -1;
+                auto modes = hdmi->GetSupportedDisplayModes();
+                for (unsigned int i = 0; i < modes->Size; ++i) {
+                    auto m = modes->GetAt(i);
+                    if (m == nullptr) continue;
+                    if (m->RefreshRate < 118.0 || m->RefreshRate > 121.0) continue;
+                    if (m->IsSmpte2084Supported) continue;
+                    int score = 0;
+                    if (m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
+                        m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
+                        score += 10000;
+                    } else if (m->ResolutionHeightInRawPixels >= 1080) {
+                        score += (int)m->ResolutionHeightInRawPixels;
+                    }
+                    score += (int)m->BitsPerPixel;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestMode = m;
+                    }
+                }
+                if (bestMode != nullptr) {
+                    hdmi->RequestSetCurrentDisplayModeAsync(
+                        bestMode,
+                        Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
+                    );
+                }
+            }
+        }
+    } catch (...) {
+    }
+#endif
+'@
+        $appText = $appText.Replace($hintAnchor, $hdmi120Block.Trim())
+        $appModified = $true
+    }
+
+    if ($appModified) {
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> Xbox controller B button BackRequested always Handled=true"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + Xbox 120Hz HdmiDisplayInformation request"
+    }
+}
+
+# 6e. Patch SDLApplication.cpp:
+#     Replace SDL_Delay(1) (~15.625ms scheduler quantum on UWP without timeBeginPeriod(1)) with
+#     QPC sub-millisecond frame pacing so 120 FPS (8.333ms) and 60 FPS (16.667ms) run with exact timing!
+$sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
+if (Test-Path $sdlAppCpp) {
+    $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
+    if (-not $sdlAppText.Contains("qpcDeltaCarry")) {
+        $sdlAppText = $sdlAppText.Replace(
+            "#include <system/System.h>",
+            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`n#endif"
+        )
+        $winrtUpdateBlock = @'
+	bool SDLApplication::Update () {
+
+		SDL_Event event;
+		event.type = -1;
+
+		#ifdef HX_WINRT
+		{
+			static Uint64 qpcFreq = 0;
+			static Uint64 qpcLast = 0;
+			static double qpcNext = 0.0;
+			static double qpcDeltaCarry = 0.0;
+
+			if (qpcFreq == 0) {
+				qpcFreq = SDL_GetPerformanceFrequency ();
+				if (qpcFreq == 0) qpcFreq = 1000;
+				qpcLast = SDL_GetPerformanceCounter ();
+				qpcNext = (double)qpcLast;
+			}
+
+			while (SDL_PollEvent (&event)) {
+				HandleEvent (&event);
+				event.type = -1;
+				if (!active)
+					return active;
+			}
+
+			if (inBackground) {
+				System::GCEnterBlocking ();
+				SDL_Delay (15);
+				System::GCExitBlocking ();
+				qpcLast = SDL_GetPerformanceCounter ();
+				qpcNext = (double)qpcLast;
+				return active;
+			}
+
+			const double ticksPerMs = (double)qpcFreq / 1000.0;
+			const double periodTicks = framePeriod * ticksPerMs;
+			Uint64 now = SDL_GetPerformanceCounter ();
+
+			if (qpcNext > (double)now + periodTicks * 2.0) {
+				qpcNext = (double)now + periodTicks;
+			}
+
+			if ((double)now < qpcNext) {
+				bool isBlocking = false;
+				for (;;) {
+					if (SDL_PollEvent (&event)) {
+						if (isBlocking) {
+							System::GCExitBlocking ();
+							isBlocking = false;
+						}
+						HandleEvent (&event);
+						event.type = -1;
+						if (!active)
+							return active;
+					}
+					now = SDL_GetPerformanceCounter ();
+					double remainMs = (qpcNext - (double)now) / ticksPerMs;
+					if (remainMs <= 0.0)
+						break;
+					if (!isBlocking) {
+						System::GCEnterBlocking ();
+						isBlocking = true;
+					}
+					if (remainMs > 16.5) {
+						SDL_Delay (1);
+					} else {
+						SDL_PumpEvents ();
+						YieldProcessor ();
+					}
+				}
+				if (isBlocking)
+					System::GCExitBlocking ();
+			}
+
+			now = SDL_GetPerformanceCounter ();
+			double elapsedMs = ((double)(now - qpcLast) / ticksPerMs) + qpcDeltaCarry;
+			if (elapsedMs < 0.0) elapsedMs = 0.0;
+			if (elapsedMs > 250.0) elapsedMs = 250.0;
+			int deltaInt = (int)elapsedMs;
+			qpcDeltaCarry = elapsedMs - (double)deltaInt;
+			qpcLast = now;
+
+			qpcNext += periodTicks;
+			if (qpcNext <= (double)now - periodTicks) {
+				qpcNext = (double)now + periodTicks;
+			}
+
+			currentUpdate = SDL_GetTicks ();
+			lastUpdate = currentUpdate;
+
+			applicationEvent.type = UPDATE;
+			applicationEvent.deltaTime = deltaInt;
+			ApplicationEvent::Dispatch (&applicationEvent);
+			RenderEvent::Dispatch (&renderEvent);
+			return active;
+		}
+		#endif
+'@
+        $sdlAppText = [regex]::Replace(
+            $sdlAppText,
+            'bool\s+SDLApplication::Update\s*\(\)\s*\{\s*SDL_Event\s+event;\s*event\.type\s*=\s*-1;',
+            $winrtUpdateBlock.Trim()
+        )
+        [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlAppCpp -> QPC sub-millisecond frame limiter enabled on HX_WINRT"
+    }
+}
+
+# 6f. Patch SDL_winrtkeyboard.cpp:
+#     Filter out Windows::System::VirtualKey::Gamepad* (195..218) and Navigation* (136..143)
+#     from CoreWindow KeyDown/KeyUp so Xbox controller presses don't synthesize fake keyboard keys!
+$sdlWinrtKbdCpp = Join-Path $limeRoot "project\lib\sdl\src\video\winrt\SDL_winrtkeyboard.cpp"
+if (Test-Path $sdlWinrtKbdCpp) {
+    $kbdText = [System.IO.File]::ReadAllText($sdlWinrtKbdCpp)
+    if (-not $kbdText.Contains("vk >= 195 && vk <= 218")) {
+        $oldKeyLine = 'SDL_Scancode sdlScancode = WINRT_TranslateKeycode((int)args->VirtualKey, args->KeyStatus.ScanCode);'
+        $newKeyLine = "const int vk = (int)args->VirtualKey;`r`n    if ((vk >= 195 && vk <= 218) || (vk >= 136 && vk <= 143)) { return; }`r`n    SDL_Scancode sdlScancode = WINRT_TranslateKeycode(vk, args->KeyStatus.ScanCode);"
+        $kbdText = $kbdText.Replace($oldKeyLine, $newKeyLine)
+        [System.IO.File]::WriteAllText($sdlWinrtKbdCpp, $kbdText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWinrtKbdCpp -> filtered VirtualKey::Gamepad* ghost keyboard events"
     }
 }
 
@@ -560,6 +781,381 @@ if (Test-Path $winrtSetupBat) {
             $batText = $batText.Replace($oldLibPath, $newLibPath)
             [System.IO.File]::WriteAllText($winrtSetupBat, $batText, [System.Text.UTF8Encoding]::new($false))
             Write-Host "[Patched] $winrtSetupBat -> added x64 store references & UnionMetadata to LIBPATH"
+        }
+    }
+}
+
+# 9. Build pure ANSI C Lua 5.1.5 static library (lua51-uwp64.lib) + bit/jit compat for linc_luajit on winrt
+#    (Xbox UWP forbids LuaJIT's dynamic RWX codegen pages, while standard ANSI C Lua 5.1 runs 100% natively!)
+$lincLuaRoot = $null
+try {
+    $lincLuaRoot = Get-HaxelibPath "linc_luajit"
+} catch {
+    Write-Host "linc_luajit not installed; skipping UWP Lua 5.1.5 build."
+}
+
+if ($lincLuaRoot -and (Test-Path $lincLuaRoot)) {
+    Write-Host "linc_luajit root: $lincLuaRoot"
+    $uwpLuaDir = Join-Path $lincLuaRoot "lib\lua_uwp51"
+    $uwpLuaLibDir = Join-Path $lincLuaRoot "lib\lua\lib\WinRT64"
+    $uwpLuaLib = Join-Path $uwpLuaLibDir "lua51-uwp64.lib"
+
+    if (-not (Test-Path $uwpLuaLib)) {
+        New-Item -ItemType Directory -Force -Path $uwpLuaDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $uwpLuaLibDir | Out-Null
+
+        $luaTgz = Join-Path $uwpLuaDir "lua-5.1.5.tar.gz"
+        $downloadedLua = $false
+        foreach ($luaUrl in @(
+            "https://www.lua.org/ftp/lua-5.1.5.tar.gz",
+            "https://mirrors.kernel.org/slackware/slackware64-14.2/source/d/lua/lua-5.1.5.tar.gz"
+        )) {
+            try {
+                Invoke-WebRequest -Uri $luaUrl -UseBasicParsing -OutFile $luaTgz
+                if ((Test-Path $luaTgz) -and ((Get-Item $luaTgz).Length -gt 100000)) {
+                    $downloadedLua = $true
+                    break
+                }
+            } catch {}
+        }
+        if (-not $downloadedLua) {
+            throw "Failed to download lua-5.1.5.tar.gz"
+        }
+
+        & tar -xzf $luaTgz -C $uwpLuaDir
+        $luaSrc = Join-Path $uwpLuaDir "lua-5.1.5\src"
+
+        # Provide lua.hpp in lua-5.1.5/src for linc_lua.h / linc_lua.cpp
+        $luaHpp = @'
+extern "C" {
+#include "lua.h"
+#include "lualib.h"
+#include "lauxlib.h"
+}
+'@
+        [System.IO.File]::WriteAllText((Join-Path $luaSrc "lua.hpp"), $luaHpp, [System.Text.UTF8Encoding]::new($false))
+
+        # Patch lua.h with LUAJIT_VERSION and LuaJIT compat declarations
+        $luaHPath = Join-Path $luaSrc "lua.h"
+        $luaH = [System.IO.File]::ReadAllText($luaHPath)
+        if (-not $luaH.Contains("LUAJIT_VERSION")) {
+            $luaH = $luaH.Replace('#define LUA_RELEASE	"Lua 5.1.5"', "#define LUA_RELEASE`t`"Lua 5.1.5`"`r`n#define LUAJIT_VERSION`t`"Lua 5.1.5 (UWP)`"")
+            [System.IO.File]::WriteAllText($luaHPath, $luaH, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        # Patch lualib.h with luaopen_bit / luaopen_jit / luaopen_ffi declarations
+        $lualibHPath = Join-Path $luaSrc "lualib.h"
+        $lualibH = [System.IO.File]::ReadAllText($lualibHPath)
+        if (-not $lualibH.Contains("luaopen_bit")) {
+            $extraOpen = @'
+#define LUA_BITLIBNAME	"bit"
+LUALIB_API int (luaopen_bit) (lua_State *L);
+#define LUA_JITLIBNAME	"jit"
+LUALIB_API int (luaopen_jit) (lua_State *L);
+LUALIB_API int (luaopen_ffi) (lua_State *L);
+'@
+            $lualibH = $lualibH.Replace("#ifndef lua_assert", "$extraOpen`r`n#ifndef lua_assert")
+            [System.IO.File]::WriteAllText($lualibHPath, $lualibH, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        # Patch lauxlib.h with LuaJIT 5.2-compat declarations
+        $lauxHPath = Join-Path $luaSrc "lauxlib.h"
+        $lauxH = [System.IO.File]::ReadAllText($lauxHPath)
+        if (-not $lauxH.Contains("luaL_traceback")) {
+            $extraAux = @'
+LUALIB_API int (luaL_fileresult) (lua_State *L, int stat, const char *fname);
+LUALIB_API int (luaL_execresult) (lua_State *L, int stat);
+LUALIB_API int (luaL_loadfilex) (lua_State *L, const char *filename, const char *mode);
+LUALIB_API int (luaL_loadbufferx) (lua_State *L, const char *buff, size_t sz, const char *name, const char *mode);
+LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1, const char *msg, int level);
+'@
+            $lauxH = $lauxH.Replace("#endif", "$extraAux`r`n#endif")
+            [System.IO.File]::WriteAllText($lauxHPath, $lauxH, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        # Patch loslib.c to avoid banned desktop system() / tmpnam()
+        $loslibPath = Join-Path $luaSrc "loslib.c"
+        $loslib = [System.IO.File]::ReadAllText($loslibPath)
+        $loslib = $loslib.Replace("lua_pushinteger(L, system(luaL_optstring(L, 1, NULL)));", "lua_pushinteger(L, -1);")
+        $loslib = $loslib.Replace("err = (lua_tmpnam(buff, err) != 0);", "strcpy(buff, `"lua_uwp_tmp`"); err = 0;")
+        [System.IO.File]::WriteAllText($loslibPath, $loslib, [System.Text.UTF8Encoding]::new($false))
+
+        # Add luajit_uwp_compat.c implementing bit.*, jit.*, and luaL_* helpers
+        $compatC = @'
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#define LUA_LIB
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+
+static int32_t uwp_tobit32(lua_State *L, int idx) {
+    lua_Number n = luaL_checknumber(L, idx);
+    return (int32_t)(uint32_t)(int64_t)n;
+}
+
+static int bit_tobit(lua_State *L) { lua_pushinteger(L, uwp_tobit32(L, 1)); return 1; }
+static int bit_bnot(lua_State *L)  { lua_pushinteger(L, ~uwp_tobit32(L, 1)); return 1; }
+static int bit_band(lua_State *L)  {
+    int i, n = lua_gettop(L);
+    int32_t r = uwp_tobit32(L, 1);
+    for (i = 2; i <= n; ++i) r &= uwp_tobit32(L, i);
+    lua_pushinteger(L, r);
+    return 1;
+}
+static int bit_bor(lua_State *L)   {
+    int i, n = lua_gettop(L);
+    int32_t r = uwp_tobit32(L, 1);
+    for (i = 2; i <= n; ++i) r |= uwp_tobit32(L, i);
+    lua_pushinteger(L, r);
+    return 1;
+}
+static int bit_bxor(lua_State *L)  {
+    int i, n = lua_gettop(L);
+    int32_t r = uwp_tobit32(L, 1);
+    for (i = 2; i <= n; ++i) r ^= uwp_tobit32(L, i);
+    lua_pushinteger(L, r);
+    return 1;
+}
+static int bit_lshift(lua_State *L)  {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    uint32_t sh = (uint32_t)uwp_tobit32(L, 2) & 31u;
+    lua_pushinteger(L, (int32_t)(x << sh));
+    return 1;
+}
+static int bit_rshift(lua_State *L)  {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    uint32_t sh = (uint32_t)uwp_tobit32(L, 2) & 31u;
+    lua_pushinteger(L, (int32_t)(x >> sh));
+    return 1;
+}
+static int bit_arshift(lua_State *L) {
+    int32_t x = uwp_tobit32(L, 1);
+    uint32_t sh = (uint32_t)uwp_tobit32(L, 2) & 31u;
+    lua_pushinteger(L, (int32_t)(x >> sh));
+    return 1;
+}
+static int bit_rol(lua_State *L) {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    uint32_t sh = (uint32_t)uwp_tobit32(L, 2) & 31u;
+    lua_pushinteger(L, (int32_t)((x << sh) | (x >> ((32u - sh) & 31u))));
+    return 1;
+}
+static int bit_ror(lua_State *L) {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    uint32_t sh = (uint32_t)uwp_tobit32(L, 2) & 31u;
+    lua_pushinteger(L, (int32_t)((x >> sh) | (x << ((32u - sh) & 31u))));
+    return 1;
+}
+static int bit_bswap(lua_State *L) {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    x = ((x & 0x000000FFu) << 24) | ((x & 0x0000FF00u) << 8) |
+        ((x & 0x00FF0000u) >> 8)  | ((x & 0xFF000000u) >> 24);
+    lua_pushinteger(L, (int32_t)x);
+    return 1;
+}
+static int bit_tohex(lua_State *L) {
+    uint32_t x = (uint32_t)uwp_tobit32(L, 1);
+    int n = (int)luaL_optinteger(L, 2, 8);
+    const char *hexdig = "0123456789abcdef";
+    char buf[8];
+    int i;
+    if (n < 0) { n = -n; hexdig = "0123456789ABCDEF"; }
+    if (n > 8) n = 8;
+    if (n < 1) n = 1;
+    for (i = n - 1; i >= 0; --i) { buf[i] = hexdig[x & 15u]; x >>= 4; }
+    lua_pushlstring(L, buf, (size_t)n);
+    return 1;
+}
+
+static const luaL_Reg bit_funcs[] = {
+    {"tobit", bit_tobit}, {"bnot", bit_bnot}, {"band", bit_band},
+    {"bor", bit_bor}, {"bxor", bit_bxor}, {"lshift", bit_lshift},
+    {"rshift", bit_rshift}, {"arshift", bit_arshift}, {"rol", bit_rol},
+    {"ror", bit_ror}, {"bswap", bit_bswap}, {"tohex", bit_tohex},
+    {NULL, NULL}
+};
+
+LUALIB_API int luaopen_bit(lua_State *L) {
+    luaL_register(L, LUA_BITLIBNAME, bit_funcs);
+    return 1;
+}
+
+static int jit_noop(lua_State *L) { (void)L; return 0; }
+static int jit_status(lua_State *L) { lua_pushboolean(L, 0); return 1; }
+
+static const luaL_Reg jit_funcs[] = {
+    {"on", jit_noop}, {"off", jit_noop}, {"flush", jit_noop},
+    {"status", jit_status}, {NULL, NULL}
+};
+
+LUALIB_API int luaopen_jit(lua_State *L) {
+    luaL_register(L, LUA_JITLIBNAME, jit_funcs);
+    lua_pushliteral(L, LUAJIT_VERSION); lua_setfield(L, -2, "version");
+    lua_pushinteger(L, 20100);          lua_setfield(L, -2, "version_num");
+    lua_pushliteral(L, "Windows");      lua_setfield(L, -2, "os");
+    lua_pushliteral(L, "x64");          lua_setfield(L, -2, "arch");
+    return 1;
+}
+
+LUALIB_API int luaopen_ffi(lua_State *L) {
+    return luaL_error(L, "FFI is not available on Xbox UWP");
+}
+
+LUALIB_API int luaL_fileresult(lua_State *L, int stat, const char *fname) {
+    int en = errno;
+    if (stat) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    if (fname) lua_pushfstring(L, "%s: %s", fname, strerror(en));
+    else lua_pushstring(L, strerror(en));
+    lua_pushinteger(L, en);
+    return 3;
+}
+
+LUALIB_API int luaL_execresult(lua_State *L, int stat) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "exec", 4);
+    lua_pushinteger(L, stat);
+    return 3;
+}
+
+LUALIB_API int luaL_loadfilex(lua_State *L, const char *filename, const char *mode) {
+    (void)mode;
+    return luaL_loadfile(L, filename);
+}
+
+LUALIB_API int luaL_loadbufferx(lua_State *L, const char *buff, size_t sz, const char *name, const char *mode) {
+    (void)mode;
+    return luaL_loadbuffer(L, buff, sz, name);
+}
+
+LUALIB_API void luaL_traceback(lua_State *L, lua_State *L1, const char *msg, int level) {
+    lua_Debug ar;
+    int top = lua_gettop(L);
+    int numlevels = 0;
+    if (msg) lua_pushfstring(L, "%s\n", msg);
+    lua_pushliteral(L, "stack traceback:");
+    while (lua_getstack(L1, level++, &ar)) {
+        if (++numlevels > 20) { lua_pushliteral(L, "\n\t..."); break; }
+        lua_getinfo(L1, "Snl", &ar);
+        lua_pushfstring(L, "\n\t%s:", ar.short_src);
+        if (ar.currentline > 0) lua_pushfstring(L, "%d:", ar.currentline);
+        if (*ar.namewhat != '\0') lua_pushfstring(L, " in function '%s'", ar.name);
+        else if (*ar.what == 'm') lua_pushliteral(L, " in main chunk");
+        else lua_pushfstring(L, " in <%s:%d>", ar.short_src, ar.linedefined);
+        lua_concat(L, lua_gettop(L) - top);
+    }
+    lua_concat(L, lua_gettop(L) - top);
+}
+'@
+        # Fix accidental 3-arg lua_pushliteral(L, "exec", 4) -> lua_pushliteral(L, "exit")
+        $compatC = $compatC.Replace('lua_pushliteral(L, "exec", 4);', 'lua_pushliteral(L, "exit");')
+        [System.IO.File]::WriteAllText((Join-Path $luaSrc "luajit_uwp_compat.c"), $compatC, [System.Text.UTF8Encoding]::new($false))
+
+        # Register bit and jit libraries in linit.c
+        $linitPath = Join-Path $luaSrc "linit.c"
+        $linit = [System.IO.File]::ReadAllText($linitPath)
+        if (-not $linit.Contains("LUA_BITLIBNAME")) {
+            $linit = $linit.Replace(
+                "{LUA_DBLIBNAME, luaopen_debug},",
+                "{LUA_DBLIBNAME, luaopen_debug},`r`n  {LUA_BITLIBNAME, luaopen_bit},`r`n  {LUA_JITLIBNAME, luaopen_jit},"
+            )
+            [System.IO.File]::WriteAllText($linitPath, $linit, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        # Locate vcvars64.bat via vswhere (-all handles --norestart pending state) + filesystem fallback (VS2019/VS2022)
+        $vcvars = $null
+        $pf86 = [Environment]::GetFolderPath("ProgramFilesX86")
+        $pf64 = $env:ProgramW6432
+        if (-not $pf64) { $pf64 = $env:ProgramFiles }
+        $vswhere = Join-Path $pf86 "Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) {
+            $vsPath = (& $vswhere -latest -all -products * -property installationPath) | Select-Object -First 1
+            if ($vsPath) {
+                $candidate = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+                if (Test-Path $candidate) { $vcvars = $candidate }
+            }
+        }
+        if (-not $vcvars) {
+            $foundVc = Get-ChildItem -Path "$pf64\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat", "$pf86\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+            if ($foundVc) { $vcvars = $foundVc.FullName }
+        }
+        if (-not $vcvars -or -not (Test-Path $vcvars)) {
+            throw "Could not locate vcvars64.bat"
+        }
+
+        $objDir = Join-Path $uwpLuaDir "obj64"
+        New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+        $cFiles = Get-ChildItem $luaSrc -Filter "*.c" | Where-Object { $_.Name -notin @("lua.c", "luac.c", "print.c") } | ForEach-Object { "`"$($_.FullName)`"" }
+        $cList = $cFiles -join " "
+
+        $buildBatPath = Join-Path $uwpLuaDir "build_uwp_lua.bat"
+        $buildBat = @"
+@echo off
+call "$vcvars" >nul
+cd /d "$objDir"
+cl.exe /nologo /c /O2 /MD /DLUA_ANSI /DHX_WINRT /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_CRT_SECURE_NO_WARNINGS /I"$luaSrc" $cList
+if errorlevel 1 exit /b 1
+lib.exe /nologo /OUT:"$uwpLuaLib" "$objDir\*.obj"
+if errorlevel 1 exit /b 1
+"@
+        [System.IO.File]::WriteAllText($buildBatPath, $buildBat, [System.Text.UTF8Encoding]::new($false))
+        & cmd.exe /c "`"$buildBatPath`""
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $uwpLuaLib)) {
+            throw "Failed building $uwpLuaLib (exit code $LASTEXITCODE)"
+        }
+        Write-Host "[Built] $uwpLuaLib ($((Get-Item $uwpLuaLib).Length) bytes)"
+    }
+
+    # Patch linc_lua.h, linc_lua.cpp, and linc_lua.xml for HX_WINRT
+    $lincLuaH = Join-Path $lincLuaRoot "linc\linc_lua.h"
+    if (Test-Path $lincLuaH) {
+        $lhText = [System.IO.File]::ReadAllText($lincLuaH)
+        if (-not $lhText.Contains("lua_uwp51")) {
+            $lhText = $lhText.Replace(
+                '#include "../lib/lua/src/lua.hpp"',
+                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
+            )
+            [System.IO.File]::WriteAllText($lincLuaH, $lhText, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "[Patched] $lincLuaH -> use lua_uwp51 headers on HX_WINRT"
+        }
+    }
+
+    $lincLuaCpp = Join-Path $lincLuaRoot "linc\linc_lua.cpp"
+    if (Test-Path $lincLuaCpp) {
+        $lcText = [System.IO.File]::ReadAllText($lincLuaCpp)
+        $lcModified = $false
+        if (-not $lcText.Contains("lua_uwp51")) {
+            $lcText = $lcText.Replace(
+                '#include "../lib/lua/src/lua.hpp"',
+                "#ifdef HX_WINRT`r`n#include `"../lib/lua_uwp51/src/lua.hpp`"`r`n#else`r`n#include `"../lib/lua/src/lua.hpp`"`r`n#endif"
+            )
+            $lcModified = $true
+        }
+        foreach ($intField in @("linedefined", "lastlinedefined", "currentline", "nups")) {
+            if ($lcText.Contains("dbg.$intField != NULL")) {
+                $lcText = $lcText.Replace("dbg.$intField != NULL", "dbg.$intField != 0")
+                $lcModified = $true
+            }
+        }
+        if ($lcModified) {
+            [System.IO.File]::WriteAllText($lincLuaCpp, $lcText, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "[Patched] $lincLuaCpp -> fixed int!=NULL under /ZW and routed lua_uwp51 headers"
+        }
+    }
+
+    $lincLuaXml = Join-Path $lincLuaRoot "linc\linc_lua.xml"
+    if (Test-Path $lincLuaXml) {
+        $lxText = [System.IO.File]::ReadAllText($lincLuaXml)
+        if (-not $lxText.Contains("lua51-uwp64.lib")) {
+            $lxText = $lxText.Replace(
+                '<section if="windows" unless="mingw">',
+                "<section if=`"winrt`">`r`n            <lib name='`${LINC_LUA_PATH}lib/lua/lib/WinRT64/lua51-uwp64.lib' />`r`n        </section>`r`n        <section if=`"windows`" unless=`"mingw || winrt`">"
+            )
+            [System.IO.File]::WriteAllText($lincLuaXml, $lxText, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "[Patched] $lincLuaXml -> link lua51-uwp64.lib on winrt"
         }
     }
 }

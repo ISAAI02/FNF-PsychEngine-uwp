@@ -18,10 +18,10 @@
 
 	<!-- ______________________ PSYCH ENGINE CUSTOMIZATION ______________________ -->
 
-	<!-- UWP / Xbox Series Dev Mode: disable JIT Lua, desktop Win32 RPC/VLC, and writable CWD mods for playable console build -->
-	<define name="MODS_ALLOWED" if="desktop || mobile" unless="winrt" />
-	<define name="HSCRIPT_ALLOWED" if="desktop || mobile" unless="winrt" />
-	<define name="LUA_ALLOWED" if="cpp" unless="winrt" />
+	<!-- UWP / Xbox Series Dev Mode: USB-only mods (xbox/mods), ANSI C Lua 5.1.5, HScript, and native MediaPlayer VideoSprite -->
+	<define name="MODS_ALLOWED" if="desktop || mobile || winrt" />
+	<define name="HSCRIPT_ALLOWED" if="desktop || mobile || winrt" />
+	<define name="LUA_ALLOWED" if="cpp" />
 	<define name="ACHIEVEMENTS_ALLOWED" />
 	<define name="DISCORD_ALLOWED" if="desktop" unless="winrt" />
 	<define name="TRANSLATIONS_ALLOWED" />
@@ -38,7 +38,7 @@
 	<define name="BASE_GAME_FILES" />
 
 	<section if="cpp">
-		<define name="VIDEOS_ALLOWED" if="desktop || mobile" unless="32bits || winrt" />
+		<define name="VIDEOS_ALLOWED" if="desktop || mobile || winrt" unless="32bits" />
 	</section>
 
 	<!-- ____________________________ Window Settings ___________________________ -->
@@ -53,7 +53,7 @@
 	<window if="desktop" unless="winrt" orientation="landscape" fullscreen="false" resizable="true" vsync="false" />
 
 	<!--UWP / Xbox Series X|S-specific-->
-	<window if="winrt" fps="120" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-shaders="true" require-shaders="true" />
+	<window if="winrt" fps="60" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-shaders="true" require-shaders="true" />
 	<undefine name="lime-curl" if="winrt" />
 
 	<!--Mobile-specific-->
@@ -103,7 +103,7 @@
 
 	<define name="CHECK_FOR_UPDATES" if="officialBuild" unless="winrt" />
 
-	<section if="MODS_ALLOWED">
+	<section if="MODS_ALLOWED" unless="winrt">
 		<assets path="example_mods" rename="mods" embed="false" />
 		<assets path="list.txt" rename="modsList.txt" />
 	</section>
@@ -125,7 +125,8 @@
 	<!--Psych stuff needed-->
 	<haxelib name="linc_luajit" if="LUA_ALLOWED" />
 	<haxelib name="hscript-iris" if="HSCRIPT_ALLOWED" />
-	<haxelib name="hxvlc" if="VIDEOS_ALLOWED" />
+	<haxelib name="hxvlc" if="VIDEOS_ALLOWED" unless="winrt" />
+	<haxedef name="hxvlc" value="2.3.2" if="VIDEOS_ALLOWED winrt" />
 	<haxelib name="hxdiscord_rpc" if="DISCORD_ALLOWED" />
 	<haxelib name="extension-haptics" if="FEATURE_HAPTICS" />
 	<haxelib name="flxanimate" />

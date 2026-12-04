@@ -92,9 +92,14 @@ class HScript extends Iris
 		{
 			this.origin = filePath;
 			#if MODS_ALLOWED
-			var myFolder:Array<String> = filePath.split('/');
-			if(myFolder[0] + '/' == Paths.mods() && (Mods.currentModDirectory == myFolder[1] || Mods.getGlobalMods().contains(myFolder[1]))) //is inside mods folder
-				this.modFolder = myFolder[1];
+			var normFile:String = filePath.replace('\\', '/');
+			var modsRoot:String = Paths.mods().replace('\\', '/');
+			if (normFile.startsWith(modsRoot))
+			{
+				var relParts:Array<String> = normFile.substr(modsRoot.length).split('/');
+				if (relParts.length > 0 && (Mods.currentModDirectory == relParts[0] || Mods.getGlobalMods().contains(relParts[0])))
+					this.modFolder = relParts[0];
+			}
 			#end
 		}
 		var scriptThing:String = file;
@@ -181,6 +186,14 @@ class HScript extends Iris
 		set('StringTools', StringTools);
 		#if flxanimate
 		set('FlxAnimate', FlxAnimate);
+		#end
+		#if VIDEOS_ALLOWED
+		set('VideoSprite', objects.VideoSprite);
+		#if hxvlc
+		set('FlxVideoSprite', hxvlc.flixel.FlxVideoSprite);
+		set('FlxVideo', hxvlc.flixel.FlxVideo);
+		set('Video', hxvlc.openfl.Video);
+		#end
 		#end
 
 		// Functions & Variables

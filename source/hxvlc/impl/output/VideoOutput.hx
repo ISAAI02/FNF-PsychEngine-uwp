@@ -1,6 +1,6 @@
 package hxvlc.impl.output;
 
-#if hxvlc
+#if (hxvlc && !winrt)
 import cpp.CastCharStar;
 import cpp.Function;
 import cpp.NativeArray;

@@ -57,8 +57,12 @@ class ModsMenuState extends MusicBeatState
 	{
 		var daButton:String = "BACKSPACE";
 
+		#if winrt
+		daButton = 'B';
+		#else
 		if (controls.mobileC)
 			daButton = 'B';
+		#end
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
 		persistentUpdate = false;
@@ -173,9 +177,14 @@ class ModsMenuState extends MusicBeatState
 			buttonEnableAll.visible = true;
 
 			var myX = bgList.x + bgList.width + 20;
+			#if winrt
+			var emptyModsMessage:String = "NO SE ENCONTRARON MODS EN USB\nCREA LA CARPETA \"xbox/mods\" EN TU USB,\nMETE AHI LAS CARPETAS DE TUS MODS\n(PULSA Y PARA RECARGAR O B PARA SALIR)";
+			noModsTxt = new FlxText(myX, 0, FlxG.width - myX - 20, emptyModsMessage, 32);
+			#else
 			noModsTxt = new FlxText(myX, 0, FlxG.width - myX - 20, Language.getPhrase('no_mods_installed', "NO MODS INSTALLED\nPRESS {1} TO EXIT OR INSTALL A MOD", [daButton]), 48);
 			if(FlxG.random.bool(0.1)) noModsTxt.text += '\nBITCH.'; //meanie
-			noModsTxt.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+			#end
+			noModsTxt.setFormat(Paths.font("vcr.ttf"), #if winrt 28 #else 32 #end, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 			noModsTxt.borderSize = 2;
 			add(noModsTxt);
 			noModsTxt.screenCenter(Y);
@@ -336,6 +345,16 @@ class ModsMenuState extends MusicBeatState
 	override function update(elapsed:Float)
 	{
 		toggleAllCooldown = false;
+		#if winrt
+		if (!exiting && FlxG.gamepads.anyJustPressed(Y))
+		{
+			StorageUtil.refreshUSBModsRoot(true);
+			Mods.updatedOnState = false;
+			FlxG.sound.play(Paths.sound('scrollMenu'), 0.6);
+			reload();
+			return;
+		}
+		#end
 		if(controls.BACK && hoveringOnMods && !exiting)
 		{
 			exiting = true;
@@ -496,7 +515,12 @@ class ModsMenuState extends MusicBeatState
 			{
 				if(hoveringOnMods)
 				{
-					if(controls.UI_RIGHT_P)
+					if(controls.ACCEPT)
+					{
+						var toggleBtn = buttons[buttons.length - 1];
+						if(toggleBtn != null && toggleBtn.onClick != null) toggleBtn.onClick();
+					}
+					else if(controls.UI_RIGHT_P)
 					{
 						hoveringOnMods = false;
 						var button = getButton();
@@ -788,8 +812,18 @@ class ModsMenuState extends MusicBeatState
 			fileStr += '$mod|$on';
 		}
 
+		#if winrt
+		try {
+			File.saveContent(StorageUtil.getModsListPath(), fileStr);
+		} catch(e:Dynamic) { trace(e); }
+		try {
+			if (FileSystem.exists(Paths.mods()))
+				File.saveContent(StorageUtil.getExternalStorageDirectory() + 'modsList.txt', fileStr);
+		} catch(e:Dynamic) {}
+		#else
 		var path:String = #if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt';
 		File.saveContent(path, fileStr);
+		#end
 		Mods.parseList();
 		Mods.loadTopMod();
 	}

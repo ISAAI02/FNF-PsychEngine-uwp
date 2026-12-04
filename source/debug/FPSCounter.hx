@@ -61,8 +61,19 @@ class FPSCounter extends TextField
 		currentFPS = 0;
 		selectable = false;
 		mouseEnabled = false;
-		defaultTextFormat = new TextFormat("_sans", 14, color);
-		width = FlxG.width;
+		var fpsFont:String = "_sans";
+		try
+		{
+			var embeddedFont = openfl.utils.Assets.getFont("assets/fonts/vcr.ttf");
+			if (embeddedFont != null && embeddedFont.fontName != null)
+			{
+				fpsFont = embeddedFont.fontName;
+				embedFonts = true;
+			}
+		}
+		catch (e:Dynamic) {}
+		defaultTextFormat = new TextFormat(fpsFont, #if winrt 16 #else 14 #end, color);
+		autoSize = LEFT;
 		multiline = true;
 		text = "FPS: ";
 

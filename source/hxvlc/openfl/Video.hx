@@ -1,6 +1,6 @@
 package hxvlc.openfl;
 
-#if (hxvlc && openfl)
+#if (hxvlc && openfl && !winrt)
 import haxe.Int64;
 import haxe.io.Bytes;
 import haxe.io.BytesData;
@@ -989,6 +989,564 @@ class Video extends Bitmap
 			}
 		}
 		#end
+	}
+}
+#elseif (winrt && hxvlc && openfl)
+import haxe.Int64;
+import haxe.io.Bytes;
+
+import hxvlc.openfl.Location;
+import hxvlc.openfl.Texture;
+import hxvlc.uwp.UWPVideoBackend;
+
+import lime.app.Event;
+import lime.utils.UInt8Array;
+
+import openfl.Lib;
+import openfl.display.Bitmap;
+import openfl.display.BitmapData;
+import openfl.display3D.textures.TextureBase;
+import openfl.events.Event as OpenFLEvent;
+import openfl.utils.Assets;
+
+import sys.FileSystem;
+
+using StringTools;
+
+@:access(openfl.display3D.textures.TextureBase)
+@:access(openfl.display.BitmapData)
+class Video extends Bitmap
+{
+	public var mrl(get, never):Null<String>;
+	public var duration(get, never):Int64;
+	public var stats(get, never):Dynamic;
+	public var isPlaying(get, never):Bool;
+	public var length(get, never):Int64;
+	public var time(get, set):Int64;
+	public var position(get, set):Single;
+	public var rate(get, set):Single;
+	public var volume(get, set):Float;
+	public var isSeekable(get, never):Bool;
+	public var videoTrackCount(get, never):Int;
+	public var videoTrack(get, set):Int;
+	public var audioTrackCount(get, never):Int;
+	public var audioTrack(get, set):Int;
+	public var spuTrackCount(get, never):Int;
+	public var spuTrack(get, set):Int;
+
+	public var onOpening(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onPlaying(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onStopped(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onPaused(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onEndReached(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onEncounteredError(default, null):Event<String->Void> = new Event<String->Void>();
+	public var onESAdded(default, null):Event<Int->Int->Void> = new Event<Int->Int->Void>();
+	public var onESDeleted(default, null):Event<Int->Int->Void> = new Event<Int->Int->Void>();
+	public var onESSelected(default, null):Event<Int->Int->Void> = new Event<Int->Int->Void>();
+	public var onCorked(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onUncorked(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onTimeChanged(default, null):Event<Int64->Void> = new Event<Int64->Void>();
+	public var onPositionChanged(default, null):Event<Single->Void> = new Event<Single->Void>();
+	public var onLengthChanged(default, null):Event<Int64->Void> = new Event<Int64->Void>();
+	public var onMediaChanged(default, null):Event<Dynamic->Void> = new Event<Dynamic->Void>();
+	public var onMediaMetaChanged(default, null):Event<Int->Void> = new Event<Int->Void>();
+	public var onMediaParsedChanged(default, null):Event<Int->Void> = new Event<Int->Void>();
+	public var onMediaSubItemAdded(default, null):Event<Dynamic->Void> = new Event<Dynamic->Void>();
+	public var onMediaDurationChanged(default, null):Event<Int64->Void> = new Event<Int64->Void>();
+	public var onMediaSubItemTreeAdded(default, null):Event<Dynamic->Void> = new Event<Dynamic->Void>();
+	public var onFormatSetup(default, null):Event<Void->Void> = new Event<Void->Void>();
+	public var onVideoFormatSetup(get, never):Event<Void->Void>;
+
+	@:noCompletion
+	private var uwpId:Int = 0;
+
+	@:noCompletion
+	private var currentMrl:Null<String> = null;
+
+	@:noCompletion
+	private var inBackground:Bool = false;
+
+	@:noCompletion
+	private var disposed:Bool = false;
+
+	@:noCompletion
+	private var pendingSetupWidth:Int = 0;
+
+	@:noCompletion
+	private var pendingSetupHeight:Int = 0;
+
+	@:noCompletion
+	private var frameBufferBytes:Null<Bytes> = null;
+
+	@:noCompletion
+	private var frameTypedArray:Null<UInt8Array> = null;
+
+	@:noCompletion
+	private var lastReportedTimeMs:Int = -1;
+
+	public function new(?instance:Dynamic, smoothing:Bool = true):Void
+	{
+		super(new BitmapData(1, 1, true, 0x000000), NEVER, smoothing);
+
+		uwpId = UWPVideoBackend.create();
+
+		if (Lib.current != null && Lib.current.stage != null)
+		{
+			Lib.current.stage.addEventListener(OpenFLEvent.ENTER_FRAME, onUwpStageEnterFrame);
+		}
+	}
+
+	@:noCompletion
+	private inline function get_onVideoFormatSetup():Event<Void->Void>
+	{
+		return onFormatSetup;
+	}
+
+	@:noCompletion
+	private function parseLoopOption(?options:Array<String>):Bool
+	{
+		if (options != null)
+		{
+			for (opt in options)
+			{
+				if (opt != null)
+				{
+					final lower:String = opt.toLowerCase();
+					if (lower.contains('input-repeat') || lower.contains('loop'))
+						return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public function load(location:Location, ?options:Array<String>):Bool
+	{
+		if (disposed || uwpId <= 0 || location == null)
+			return false;
+
+		final loop:Bool = parseLoopOption(options);
+		lastReportedTimeMs = -1;
+
+		if ((location is Bytes))
+		{
+			final b:Bytes = cast location;
+			currentMrl = 'memory://bytes';
+			return UWPVideoBackend.loadFromBytes(uwpId, b.getData(), loop);
+		}
+
+		if ((location is String))
+		{
+			final locStr:String = cast location;
+			if (locStr.length == 0)
+				return false;
+
+			currentMrl = locStr;
+
+			if (locStr.contains('://'))
+				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+
+			if (FileSystem.exists(locStr))
+				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+
+			if (Assets.exists(locStr))
+			{
+				final assetPath:Null<String> = Assets.getPath(locStr);
+				if (assetPath != null && assetPath.length > 0)
+					return UWPVideoBackend.loadFromPath(uwpId, assetPath, loop);
+				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+			}
+
+			return false;
+		}
+
+		return false;
+	}
+
+	public function precache(location:Location, ?options:Array<String>):Bool
+	{
+		if (load(location, options))
+		{
+			UWPVideoBackend.pause(uwpId);
+			return true;
+		}
+		return false;
+	}
+
+	public function loadFromSubItem(index:Int, ?options:Array<String>):Bool
+	{
+		return false;
+	}
+
+	public function parseWithOptions(parse_flag:Int, timeout:Int):Bool
+	{
+		return true;
+	}
+
+	public function parseStop():Void {}
+
+	public function addSlave(type:Int, location:String, select:Bool):Bool
+	{
+		return false;
+	}
+
+	public function getVideoDescription():Array<Dynamic>
+	{
+		return [];
+	}
+
+	public function getAudioDescription():Array<Dynamic>
+	{
+		return [];
+	}
+
+	public function getSpuDescription():Array<Dynamic>
+	{
+		return [];
+	}
+
+	public function play():Bool
+	{
+		if (disposed || uwpId <= 0)
+			return false;
+
+		final ok:Bool = UWPVideoBackend.play(uwpId);
+		if (ok)
+			onPlaying.dispatch();
+		return ok;
+	}
+
+	public function stop():Void
+	{
+		if (disposed || uwpId <= 0)
+			return;
+
+		UWPVideoBackend.stop(uwpId);
+		onStopped.dispatch();
+	}
+
+	public function pause():Void
+	{
+		if (disposed || uwpId <= 0)
+			return;
+
+		UWPVideoBackend.pause(uwpId);
+		onPaused.dispatch();
+	}
+
+	public function resume():Void
+	{
+		if (disposed || uwpId <= 0)
+			return;
+
+		UWPVideoBackend.resume(uwpId);
+		if (UWPVideoBackend.isPlaying(uwpId))
+			onPlaying.dispatch();
+	}
+
+	public function togglePaused():Void
+	{
+		if (disposed || uwpId <= 0)
+			return;
+
+		if (UWPVideoBackend.isPlaying(uwpId))
+			pause();
+		else
+			resume();
+	}
+
+	public function getMeta(e_meta:Int):Null<String>
+	{
+		return null;
+	}
+
+	public function setMeta(e_meta:Int, value:String):Void {}
+
+	public function saveMeta():Bool
+	{
+		return false;
+	}
+
+	public function dispose():Void
+	{
+		if (disposed)
+			return;
+
+		disposed = true;
+
+		if (Lib.current != null && Lib.current.stage != null)
+		{
+			Lib.current.stage.removeEventListener(OpenFLEvent.ENTER_FRAME, onUwpStageEnterFrame);
+		}
+
+		if (uwpId > 0)
+		{
+			UWPVideoBackend.destroy(uwpId);
+			uwpId = 0;
+		}
+
+		frameTypedArray = null;
+		frameBufferBytes = null;
+
+		if (bitmapData != null)
+			bitmapData.dispose();
+	}
+
+	@:noCompletion
+	private function setupUwpTexture(width:Int, height:Int):Void
+	{
+		if (disposed || width <= 0 || height <= 0)
+			return;
+
+		if (inBackground || Lib.current == null || Lib.current.stage == null || Lib.current.stage.context3D == null)
+		{
+			pendingSetupWidth = width;
+			pendingSetupHeight = height;
+			return;
+		}
+
+		if (bitmapData == null || bitmapData.width != width || bitmapData.height != height || bitmapData.__texture == null)
+		{
+			if (bitmapData != null)
+				bitmapData.dispose();
+
+			bitmapData = new BitmapData(0, 0, true, 0);
+			bitmapData.rect.setTo(0, 0, width, height);
+			bitmapData.__texture = new Texture(Lib.current.stage.context3D, width, height);
+			bitmapData.__textureContext = bitmapData.__texture.__textureContext;
+			bitmapData.__resize(width, height);
+			bitmapData.__isValid = true;
+
+			frameBufferBytes = Bytes.alloc(width * height * 4);
+			frameTypedArray = UInt8Array.fromBytes(frameBufferBytes);
+		}
+
+		onFormatSetup.dispatch();
+	}
+
+	@:noCompletion
+	private function onUwpStageEnterFrame(_:OpenFLEvent):Void
+	{
+		if (disposed || uwpId <= 0)
+			return;
+
+		if (UWPVideoBackend.pollFailed(uwpId))
+		{
+			onEncounteredError.dispatch('UWP MediaPlayer failed to decode video: ${currentMrl ?? "unknown"}');
+			return;
+		}
+
+		if (!inBackground && pendingSetupWidth > 0 && pendingSetupHeight > 0 && Lib.current?.stage?.context3D != null)
+		{
+			final pw:Int = pendingSetupWidth;
+			final ph:Int = pendingSetupHeight;
+			pendingSetupWidth = 0;
+			pendingSetupHeight = 0;
+			setupUwpTexture(pw, ph);
+		}
+
+		if (UWPVideoBackend.pollOpened(uwpId))
+		{
+			final w:Int = UWPVideoBackend.getWidth(uwpId);
+			final h:Int = UWPVideoBackend.getHeight(uwpId);
+			onOpening.dispatch();
+			final durMs:Int64 = Int64.ofInt(UWPVideoBackend.getLengthMs(uwpId));
+			onLengthChanged.dispatch(durMs);
+			onMediaDurationChanged.dispatch(durMs);
+			setupUwpTexture(w, h);
+		}
+
+		if (!inBackground && bitmapData != null && bitmapData.__texture != null && frameBufferBytes != null && frameTypedArray != null)
+		{
+			final swapRB:Bool = (TextureBase.__supportsBGRA == false);
+			if (UWPVideoBackend.copyFrame(uwpId, frameBufferBytes.getData(), swapRB))
+			{
+				cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
+				__setRenderDirty();
+
+				final curMs:Int = UWPVideoBackend.getTimeMs(uwpId);
+				if (curMs != lastReportedTimeMs)
+				{
+					lastReportedTimeMs = curMs;
+					onTimeChanged.dispatch(Int64.ofInt(curMs));
+					final lenMs:Int = UWPVideoBackend.getLengthMs(uwpId);
+					if (lenMs > 0)
+						onPositionChanged.dispatch(curMs / lenMs);
+				}
+			}
+		}
+
+		if (UWPVideoBackend.pollEnded(uwpId))
+		{
+			onEndReached.dispatch();
+		}
+	}
+
+	@:noCompletion
+	private override function set_bitmapData(value:BitmapData):BitmapData
+	{
+		__bitmapData = value;
+		__setRenderDirty();
+		return __bitmapData;
+	}
+
+	@:noCompletion
+	private override function __enterFrame(_):Void {}
+
+	@:noCompletion
+	private function get_mrl():Null<String>
+	{
+		return currentMrl;
+	}
+
+	@:noCompletion
+	private function get_stats():Dynamic
+	{
+		return null;
+	}
+
+	@:noCompletion
+	private function get_duration():Int64
+	{
+		return Int64.ofInt(UWPVideoBackend.getLengthMs(uwpId));
+	}
+
+	@:noCompletion
+	private function get_isPlaying():Bool
+	{
+		return uwpId > 0 ? UWPVideoBackend.isPlaying(uwpId) : false;
+	}
+
+	@:noCompletion
+	private function get_length():Int64
+	{
+		return Int64.ofInt(UWPVideoBackend.getLengthMs(uwpId));
+	}
+
+	@:noCompletion
+	private function get_time():Int64
+	{
+		return Int64.ofInt(uwpId > 0 ? UWPVideoBackend.getTimeMs(uwpId) : 0);
+	}
+
+	@:noCompletion
+	private function set_time(value:Int64):Int64
+	{
+		if (uwpId > 0)
+			UWPVideoBackend.setTimeMs(uwpId, Int64.toInt(value));
+		return value;
+	}
+
+	@:noCompletion
+	private function get_position():Single
+	{
+		if (uwpId <= 0)
+			return 0;
+		final len:Int = UWPVideoBackend.getLengthMs(uwpId);
+		return len > 0 ? (UWPVideoBackend.getTimeMs(uwpId) / len) : 0;
+	}
+
+	@:noCompletion
+	private function set_position(value:Single):Single
+	{
+		if (uwpId > 0)
+		{
+			var clamped:Float = value;
+			if (clamped < 0) clamped = 0;
+			if (clamped > 1) clamped = 1;
+			final len:Int = UWPVideoBackend.getLengthMs(uwpId);
+			if (len > 0)
+				UWPVideoBackend.setTimeMs(uwpId, Std.int(clamped * len));
+		}
+		return value;
+	}
+
+	@:noCompletion
+	private function get_rate():Single
+	{
+		return uwpId > 0 ? UWPVideoBackend.getRate(uwpId) : 1.0;
+	}
+
+	@:noCompletion
+	private function set_rate(value:Single):Single
+	{
+		if (uwpId > 0)
+			UWPVideoBackend.setRate(uwpId, value);
+		return value;
+	}
+
+	@:noCompletion
+	private function get_volume():Float
+	{
+		return uwpId > 0 ? UWPVideoBackend.getVolume(uwpId) : 1.0;
+	}
+
+	@:noCompletion
+	private function set_volume(value:Float):Float
+	{
+		if (uwpId > 0)
+			UWPVideoBackend.setVolume(uwpId, value);
+		return value;
+	}
+
+	@:noCompletion
+	private function get_isSeekable():Bool
+	{
+		return true;
+	}
+
+	@:noCompletion
+	private function get_videoTrackCount():Int
+	{
+		return 1;
+	}
+
+	@:noCompletion
+	private function get_videoTrack():Int
+	{
+		return 0;
+	}
+
+	@:noCompletion
+	private function set_videoTrack(value:Int):Int
+	{
+		return value;
+	}
+
+	@:noCompletion
+	private function get_audioTrackCount():Int
+	{
+		return 1;
+	}
+
+	@:noCompletion
+	private function get_audioTrack():Int
+	{
+		return 0;
+	}
+
+	@:noCompletion
+	private function set_audioTrack(value:Int):Int
+	{
+		return value;
+	}
+
+	@:noCompletion
+	private function get_spuTrackCount():Int
+	{
+		return 0;
+	}
+
+	@:noCompletion
+	private function get_spuTrack():Int
+	{
+		return -1;
+	}
+
+	@:noCompletion
+	private function set_spuTrack(value:Int):Int
+	{
+		return value;
 	}
 }
 #end
