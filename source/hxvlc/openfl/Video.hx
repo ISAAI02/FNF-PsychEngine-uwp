@@ -1146,7 +1146,7 @@ class Video extends Bitmap
 			if (locStr.contains('://'))
 				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
 
-			if (FileSystem.exists(locStr))
+			if (backend.Paths.fastModOrDiskExists(locStr))
 				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
 
 			if (Assets.exists(locStr))

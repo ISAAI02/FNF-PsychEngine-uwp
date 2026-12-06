@@ -162,7 +162,7 @@ class Paths
 			if (parentfolder != null) customFile = '$parentfolder/$file';
 
 			var modded:String = modFolders(customFile);
-			if(FileSystem.exists(modded)) return modded;
+			if(fastExists(modded)) return modded;
 		}
 		#end
 		if(parentfolder == "mobile")
@@ -208,7 +208,7 @@ class Paths
 	{
 		#if MODS_ALLOWED
 		var file:String = modsVideo(key);
-		if(FileSystem.exists(file)) return file;
+		if(fastExists(file)) return file;
 		#end
 		return 'assets/videos/$key.$VIDEO_EXT';
 	}
@@ -252,7 +252,7 @@ class Paths
 		{
 			var file:String = getPath(key, IMAGE, parentFolder, true);
 			#if MODS_ALLOWED
-			if (FileSystem.exists(file))
+			if (fastModOrDiskExists(file))
 				bitmap = BitmapData.fromFile(file);
 			else #end if (OpenFlAssets.exists(file, IMAGE))
 				bitmap = OpenFlAssets.getBitmapData(file);
@@ -292,8 +292,8 @@ class Paths
 	{
 		var path:String = getPath(key, TEXT, null, !ignoreMods);
 		#if sys
-		if (FileSystem.exists(path))
-			return File.getContent(path);
+		if (fastModOrDiskExists(path))
+			return getCachedText(path);
 		#end
 		return (OpenFlAssets.exists(path, TEXT)) ? Assets.getText(path) : null;
 	}
@@ -303,7 +303,7 @@ class Paths
 		var folderKey:String = Language.getFileTranslation('fonts/$key');
 		#if MODS_ALLOWED
 		var file:String = modFolders(folderKey);
-		if(FileSystem.exists(file)) return file;
+		if(fastExists(file)) return file;
 		#end
 		return 'assets/$folderKey';
 	}
@@ -317,14 +317,14 @@ class Paths
 			if(parentFolder == 'songs') modKey = 'songs/$key';
 
 			for(mod in Mods.getGlobalMods())
-				if (FileSystem.exists(mods('$mod/$modKey')))
+				if (fastExists(mods('$mod/$modKey')))
 					return true;
 				#if (linux || android)
 				else if (findFile('$mod/$modKey') != null)
 					return true;
 				#end
 
-			if (FileSystem.exists(mods(Mods.currentModDirectory + '/' + modKey)) || FileSystem.exists(mods(modKey)))
+			if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
 				return true;
 			#if (linux || android)
 			else if (findFile(modKey) != null)
@@ -333,7 +333,7 @@ class Paths
 		}
 		#end
 		var defaultPath:String = getPath(key, type, parentFolder, false);
-		return (#if sys FileSystem.exists(defaultPath) || #end OpenFlAssets.exists(defaultPath));
+		return (#if (sys && !winrt) FileSystem.exists(defaultPath) || #end OpenFlAssets.exists(defaultPath));
 	}
 
 	static public function getAtlas(key:String, ?parentFolder:String = null, ?allowGPU:Bool = true):FlxAtlasFrames
@@ -342,10 +342,10 @@ class Paths
 		var imageLoaded:FlxGraphic = image(key, parentFolder, allowGPU);
 
 		var myXml:Dynamic = getPath('images/$key.xml', TEXT, parentFolder, true);
-		if(OpenFlAssets.exists(myXml) #if MODS_ALLOWED || (FileSystem.exists(myXml) && (useMod = true)) #end )
+		if(OpenFlAssets.exists(myXml) #if MODS_ALLOWED || (fastModOrDiskExists(myXml) && (useMod = true)) #end )
 		{
 			#if MODS_ALLOWED
-			return FlxAtlasFrames.fromSparrow(imageLoaded, (useMod ? File.getContent(myXml) : myXml));
+			return FlxAtlasFrames.fromSparrow(imageLoaded, (useMod ? getCachedText(myXml) : myXml));
 			#else
 			return FlxAtlasFrames.fromSparrow(imageLoaded, myXml);
 			#end
@@ -353,10 +353,10 @@ class Paths
 		else
 		{
 			var myJson:Dynamic = getPath('images/$key.json', TEXT, parentFolder, true);
-			if(OpenFlAssets.exists(myJson) #if MODS_ALLOWED || (FileSystem.exists(myJson) && (useMod = true)) #end )
+			if(OpenFlAssets.exists(myJson) #if MODS_ALLOWED || (fastModOrDiskExists(myJson) && (useMod = true)) #end )
 			{
 				#if MODS_ALLOWED
-				return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, (useMod ? File.getContent(myJson) : myJson));
+				return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, (useMod ? getCachedText(myJson) : myJson));
 				#else
 				return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, myJson);
 				#end
@@ -390,11 +390,11 @@ class Paths
 		var imageLoaded:FlxGraphic = image(key, parentFolder, allowGPU);
 		#if MODS_ALLOWED
 		var xml:String = modsXml(key);
-		if(FileSystem.exists(xml))
-			return FlxAtlasFrames.fromSparrow(imageLoaded, File.getContent(xml));
+		if(fastExists(xml))
+			return FlxAtlasFrames.fromSparrow(imageLoaded, getCachedText(xml));
 
 		var fallbackXml:String = getPath(Language.getFileTranslation('images/$key') + '.xml', TEXT, parentFolder);
-		return FlxAtlasFrames.fromSparrow(imageLoaded, FileSystem.exists(fallbackXml) ? File.getContent(fallbackXml) : fallbackXml);
+		return FlxAtlasFrames.fromSparrow(imageLoaded, fastModOrDiskExists(fallbackXml) ? getCachedText(fallbackXml) : fallbackXml);
 		#else
 		return FlxAtlasFrames.fromSparrow(imageLoaded, getPath(Language.getFileTranslation('images/$key') + '.xml', TEXT, parentFolder));
 		#end
@@ -405,11 +405,11 @@ class Paths
 		var imageLoaded:FlxGraphic = image(key, parentFolder, allowGPU);
 		#if MODS_ALLOWED
 		var txt:String = modsTxt(key);
-		if(FileSystem.exists(txt))
-			return FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, File.getContent(txt));
+		if(fastExists(txt))
+			return FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, getCachedText(txt));
 
 		var fallbackTxt:String = getPath(Language.getFileTranslation('images/$key') + '.txt', TEXT, parentFolder);
-		return FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, FileSystem.exists(fallbackTxt) ? File.getContent(fallbackTxt) : fallbackTxt);
+		return FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, fastModOrDiskExists(fallbackTxt) ? getCachedText(fallbackTxt) : fallbackTxt);
 		#else
 		return FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, getPath(Language.getFileTranslation('images/$key') + '.txt', TEXT, parentFolder));
 		#end
@@ -420,11 +420,11 @@ class Paths
 		var imageLoaded:FlxGraphic = image(key, parentFolder, allowGPU);
 		#if MODS_ALLOWED
 		var json:String = modsImagesJson(key);
-		if(FileSystem.exists(json))
-			return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, File.getContent(json));
+		if(fastExists(json))
+			return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, getCachedText(json));
 
 		var fallbackJson:String = getPath(Language.getFileTranslation('images/$key') + '.json', TEXT, parentFolder);
-		return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, FileSystem.exists(fallbackJson) ? File.getContent(fallbackJson) : fallbackJson);
+		return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, fastModOrDiskExists(fallbackJson) ? getCachedText(fallbackJson) : fallbackJson);
 		#else
 		return FlxAtlasFrames.fromTexturePackerJson(imageLoaded, getPath(Language.getFileTranslation('images/$key') + '.json', TEXT, parentFolder));
 		#end
@@ -446,7 +446,7 @@ class Paths
 		if(!currentTrackedSounds.exists(file))
 		{
 			#if sys
-			if(FileSystem.exists(file))
+			if(fastModOrDiskExists(file))
 				currentTrackedSounds.set(file, Sound.fromFile(file));
 			else #end if(OpenFlAssets.exists(file, SOUND))
 				currentTrackedSounds.set(file, OpenFlAssets.getSound(file));
@@ -491,7 +491,7 @@ class Paths
 		if(Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
 		{
 			var fileToCheck:String = mods(Mods.currentModDirectory + '/' + key);
-			if(FileSystem.exists(fileToCheck))
+			if(fastExists(fileToCheck))
 				return fileToCheck;
 			#if (linux || android)
 			else
@@ -506,7 +506,7 @@ class Paths
 		for(mod in Mods.getGlobalMods())
 		{
 			var fileToCheck:String = mods(mod + '/' + key);
-			if(FileSystem.exists(fileToCheck))
+			if(fastExists(fileToCheck))
 				return fileToCheck;
 			#if (linux || android)
 			else
@@ -587,6 +587,145 @@ class Paths
 	#end
 	private static var _dirNodeCache:Map<String, Map<String, String>> = new Map();
 	private static var _assetsDirMap:Map<String, Array<String>> = null;
+	private static var _modRamReady:Bool = false;
+	private static var _modRootLower:String = '';
+	private static var _modFilesLower:Map<String, Bool> = new Map();
+	private static var _modDirsLower:Map<String, Array<String>> = new Map();
+	private static var _modTextCache:Map<String, String> = new Map();
+
+	public static function rebuildModRamCache():Void
+	{
+		#if (sys && MODS_ALLOWED)
+		_modFilesLower.clear();
+		_modDirsLower.clear();
+		_modTextCache.clear();
+		_modRamReady = false;
+
+		var rootNorm:String = haxe.io.Path.removeTrailingSlashes(mods().replace('\\', '/'));
+		_modRootLower = rootNorm.toLowerCase();
+
+		if (_modRootLower.startsWith('z:/xbox_usb_not_connected'))
+		{
+			_modRamReady = true;
+			return;
+		}
+
+		try
+		{
+			if (FileSystem.exists(rootNorm) && FileSystem.isDirectory(rootNorm))
+			{
+				function indexDir(dirPath:String, depth:Int):Void
+				{
+					if (depth > 20) return;
+					var dirKey:String = dirPath.toLowerCase();
+					var entries:Array<String> = [];
+					try
+					{
+						entries = FileSystem.readDirectory(dirPath);
+					}
+					catch (e:Dynamic) { entries = []; }
+					_modDirsLower.set(dirKey, entries);
+
+					for (entry in entries)
+					{
+						var childPath:String = dirPath + '/' + entry;
+						var isDir:Bool = false;
+						try { isDir = FileSystem.isDirectory(childPath); } catch (e:Dynamic) {}
+						if (isDir)
+							indexDir(childPath, depth + 1);
+						else
+							_modFilesLower.set(childPath.toLowerCase(), true);
+					}
+				}
+				indexDir(rootNorm, 0);
+			}
+		}
+		catch (e:Dynamic) {}
+
+		_modRamReady = true;
+		#end
+	}
+
+	public static function fastExists(path:String):Bool
+	{
+		if (path == null || path.length == 0)
+			return false;
+		#if sys
+		#if winrt
+		var norm:String = haxe.io.Path.removeTrailingSlashes(path.replace('\\', '/'));
+		if (norm.startsWith('Z:/xbox_usb_not_connected'))
+			return false;
+		if (norm.startsWith('assets/'))
+			return OpenFlAssets.exists(norm);
+		if (_modRamReady)
+		{
+			var lower:String = norm.toLowerCase();
+			if (lower == _modRootLower || lower.startsWith(_modRootLower + '/'))
+				return _modFilesLower.exists(lower) || _modDirsLower.exists(lower);
+		}
+		#end
+		return FileSystem.exists(path);
+		#else
+		return OpenFlAssets.exists(path);
+		#end
+	}
+
+	inline public static function fastModOrDiskExists(path:String):Bool
+	{
+		#if winrt
+		if (path != null && path.startsWith('assets/'))
+			return false;
+		return fastExists(path);
+		#elseif sys
+		return FileSystem.exists(path);
+		#else
+		return false;
+		#end
+	}
+
+	public static function fastIsDirectory(path:String):Bool
+	{
+		if (path == null || path.length == 0)
+			return false;
+		#if sys
+		#if winrt
+		var norm:String = haxe.io.Path.removeTrailingSlashes(path.replace('\\', '/'));
+		if (norm.startsWith('Z:/xbox_usb_not_connected') || norm.startsWith('assets/'))
+			return false;
+		if (_modRamReady)
+		{
+			var lower:String = norm.toLowerCase();
+			if (lower == _modRootLower || lower.startsWith(_modRootLower + '/'))
+				return _modDirsLower.exists(lower);
+		}
+		#end
+		return FileSystem.exists(path) && FileSystem.isDirectory(path);
+		#else
+		return false;
+		#end
+	}
+
+	public static function getCachedText(path:String):String
+	{
+		#if sys
+		#if winrt
+		var norm:String = path.replace('\\', '/');
+		var lower:String = norm.toLowerCase();
+		if (_modRamReady && lower.startsWith(_modRootLower + '/'))
+		{
+			if (_modTextCache.exists(lower))
+				return _modTextCache.get(lower);
+			var content:String = File.getContent(path);
+			if (content != null && content.length <= 524288)
+				_modTextCache.set(lower, content);
+			return content;
+		}
+		#end
+		return File.getContent(path);
+		#else
+		return Assets.getText(path);
+		#end
+	}
 
 	public static function clearDirCache():Void
 	{
@@ -670,7 +809,22 @@ class Paths
 	{
 		var dirs:Array<String> = [];
 		#if MODS_ALLOWED
-		if(FileSystem.exists(directory) && FileSystem.isDirectory(directory))
+		#if winrt
+		var normModDir:String = haxe.io.Path.removeTrailingSlashes(directory.replace('\\', '/'));
+		var lowerModDir:String = normModDir.toLowerCase();
+		if (_modRamReady && (lowerModDir == _modRootLower || lowerModDir.startsWith(_modRootLower + '/')))
+		{
+			var cachedModEntries:Array<String> = _modDirsLower.get(lowerModDir);
+			if (cachedModEntries != null)
+			{
+				for (entry in cachedModEntries)
+					if (!dirs.contains(entry))
+						dirs.push(entry);
+			}
+			return dirs;
+		}
+		#end
+		if(fastIsDirectory(directory))
 		{
 			for(entry in FileSystem.readDirectory(directory))
 				if(!dirs.contains(entry))

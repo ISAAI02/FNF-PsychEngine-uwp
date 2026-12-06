@@ -37,7 +37,7 @@ class Main extends Sprite
 	public static final game = {
 		width: 1280, // WINDOW width
 		height: 720, // WINDOW height
-		initialState: TitleState, // initial game state
+		initialState: #if winrt states.XboxModsPreloadState #else TitleState #end, // initial game state
 		framerate: 60, // default framerate
 		skipSplash: true, // if the default flixel splash screen should be skipped
 		startFullscreen: #if winrt true #else false #end // start fullscreen on Xbox Series / UWP
@@ -87,10 +87,12 @@ class Main extends Sprite
 		});
 		#end
 
+		#if !winrt
 		#if LUA_ALLOWED
 		Mods.pushGlobalMods();
 		#end
 		Mods.loadTopMod();
+		#end
 
 		FlxG.save.bind('funkin', CoolUtil.getSavePath());
 		Highscore.load();
@@ -182,6 +184,13 @@ class Main extends Sprite
 		#elseif winrt
 		FlxG.autoPause = false;
 		FlxG.mouse.visible = false;
+		if (Application.current != null && Application.current.window != null)
+		{
+			Application.current.window.onClose.add(function()
+			{
+				StorageUtil.clearUSBModsCacheOnExit();
+			});
+		}
 		#end
 
 		FlxG.fixedTimestep = false;

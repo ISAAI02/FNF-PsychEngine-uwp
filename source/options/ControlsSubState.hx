@@ -76,7 +76,7 @@ class ControlsSubState extends MusicBeatSubstate
 		options.push([true]);
 		options.push([true, defaultKey]);
 
-		onKeyboardMode = #if winrt (FlxG.gamepads.numActiveGamepads == 0 && !Controls.instance.controllerMode) #else !Controls.instance.controllerMode #end;
+		onKeyboardMode = #if winrt false #else !Controls.instance.controllerMode #end;
 
 		bg = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
 		bg.color = onKeyboardMode ? keyboardColor : gamepadColor;
@@ -111,7 +111,7 @@ class ControlsSubState extends MusicBeatSubstate
 		controllerSpr.animation.play(onKeyboardMode ? 'keyboard' : 'gamepad', true);
 		add(controllerSpr);
 
-		var text:Alphabet = new Alphabet(60, 90, onKeyboardMode ? 'CTRL' : 'LB/RB', false);
+		var text:Alphabet = new Alphabet(60, 90, onKeyboardMode ? 'CTRL' : #if winrt 'XBOX' #else 'LB/RB' #end, false);
 		text.alignment = CENTERED;
 		text.setScale(0.4);
 		add(text);
@@ -290,21 +290,26 @@ class ControlsSubState extends MusicBeatSubstate
 
 		if(!binding)
 		{
-			if(touchPad.buttonB.justPressed || FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B))
+			if(touchPad.buttonB.justPressed || FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B) || controls.BACK)
 			{
 				controls.isInSubstate = false;
 				close();
 				return;
 			}
+			#if winrt
+			if(FlxG.keys.justPressed.CONTROL) swapMode();
+			#else
 			if(FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(LEFT_SHOULDER) || FlxG.gamepads.anyJustPressed(RIGHT_SHOULDER)) swapMode();
+			#end
 
 			if(FlxG.keys.justPressed.LEFT || FlxG.keys.justPressed.RIGHT || FlxG.gamepads.anyJustPressed(DPAD_LEFT) || FlxG.gamepads.anyJustPressed(DPAD_RIGHT) ||
-				FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_LEFT) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_RIGHT)) updateAlt(true);
+				FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_LEFT) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_RIGHT) ||
+				controls.UI_LEFT_P || controls.UI_RIGHT_P) updateAlt(true);
 
-			if(FlxG.keys.justPressed.UP || FlxG.gamepads.anyJustPressed(DPAD_UP) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_UP)) updateText(-1);
-			else if(FlxG.keys.justPressed.DOWN || FlxG.gamepads.anyJustPressed(DPAD_DOWN) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_DOWN)) updateText(1);
+			if(FlxG.keys.justPressed.UP || FlxG.gamepads.anyJustPressed(DPAD_UP) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_UP) || controls.UI_UP_P) updateText(-1);
+			else if(FlxG.keys.justPressed.DOWN || FlxG.gamepads.anyJustPressed(DPAD_DOWN) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_DOWN) || controls.UI_DOWN_P) updateText(1);
 
-			if(FlxG.keys.justPressed.ENTER || FlxG.gamepads.anyJustPressed(START) || FlxG.gamepads.anyJustPressed(A))
+			if(FlxG.keys.justPressed.ENTER || FlxG.gamepads.anyJustPressed(START) || FlxG.gamepads.anyJustPressed(A) || controls.ACCEPT)
 			{
 				if(options[curOptions[curSelected]][1] != defaultKey)
 				{
@@ -350,7 +355,21 @@ class ControlsSubState extends MusicBeatSubstate
 		{
 			if (waitReleaseBeforeBind)
 			{
-				if (!FlxG.keys.pressed.ENTER && !FlxG.gamepads.anyPressed(A) && !FlxG.gamepads.anyPressed(START))
+				var anyPadHeld:Bool = FlxG.gamepads.anyPressed(ANY)
+					|| FlxG.gamepads.anyPressed(LEFT_TRIGGER)
+					|| FlxG.gamepads.anyPressed(RIGHT_TRIGGER);
+				if (!anyPadHeld)
+				{
+					for (gp in FlxG.gamepads.getActiveGamepads())
+					{
+						if (gp != null && (gp.analog.value.LEFT_TRIGGER > 0.25 || gp.analog.value.RIGHT_TRIGGER > 0.25))
+						{
+							anyPadHeld = true;
+							break;
+						}
+					}
+				}
+				if (!FlxG.keys.pressed.ENTER && !anyPadHeld)
 					waitReleaseBeforeBind = false;
 				super.update(elapsed);
 				return;
@@ -430,6 +449,26 @@ class ControlsSubState extends MusicBeatSubstate
 						{
 							keyPressed = btn;
 							break;
+						}
+					}
+
+					if (keyPressed == NONE)
+					{
+						for (gamepad in FlxG.gamepads.getActiveGamepads())
+						{
+							if (gamepad != null)
+							{
+								if (gamepad.analog.value.LEFT_TRIGGER > 0.35)
+								{
+									keyPressed = LEFT_TRIGGER;
+									break;
+								}
+								if (gamepad.analog.value.RIGHT_TRIGGER > 0.35)
+								{
+									keyPressed = RIGHT_TRIGGER;
+									break;
+								}
+							}
 						}
 					}
 

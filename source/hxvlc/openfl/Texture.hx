@@ -26,7 +26,7 @@ class Texture extends TextureBase
 		__context.gl.texParameteri(__textureTarget, __context.gl.TEXTURE_WRAP_T, __context.gl.CLAMP_TO_EDGE);
 		__context.gl.texParameteri(__textureTarget, __context.gl.TEXTURE_MIN_FILTER, __context.gl.LINEAR);
 		__context.gl.texParameteri(__textureTarget, __context.gl.TEXTURE_MAG_FILTER, __context.gl.LINEAR);
-		__context.gl.texImage2D(__textureTarget, 0, __internalFormat, __width, __height, 0, __format, __context.gl.UNSIGNED_BYTE, new UInt8Array(__frameSize));
+		__context.gl.texImage2D(__textureTarget, 0, __internalFormat, __width, __height, 0, __format, __context.gl.UNSIGNED_BYTE, null);
 
 		@:nullSafety(Off)
 		__context.__bindGLTexture2D(null);

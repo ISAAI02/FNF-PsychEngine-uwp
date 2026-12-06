@@ -53,12 +53,299 @@ if (Test-Path $sdlGameBarCpp) {
 $sdlFilesXml = Join-Path $limeRoot "project\lib\sdl\files.xml"
 if (Test-Path $sdlFilesXml) {
     $filesText = [System.IO.File]::ReadAllText($sdlFilesXml)
+    $filesModified = $false
+
     $targetLine = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/audio/wasapi/SDL_wasapi_winrt.cpp" />'
     $wasapiCore = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/audio/wasapi/SDL_wasapi.c" />'
     if ($filesText.Contains($targetLine) -and -not ($filesText -match 'SDL_wasapi\.c"\s*/>\s*\r?\n\s*<file name="\$\{NATIVE_TOOLKIT_PATH\}/sdl/src/audio/wasapi/SDL_wasapi_winrt\.cpp"')) {
         $filesText = $filesText.Replace($targetLine, "$wasapiCore`r`n            $targetLine")
+        $filesModified = $true
+    }
+
+    $oldXinputLine = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/core/windows/SDL_xinput.c" />'
+    $newXinputLine = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/core/windows/SDL_xinput.c" unless="winrt" />'
+    if ($filesText.Contains($oldXinputLine)) {
+        $filesText = $filesText.Replace($oldXinputLine, $newXinputLine)
+        $filesModified = $true
+    }
+
+    $wgiXinputLine = '<file name="${NATIVE_TOOLKIT_PATH}/sdl/src/core/winrt/SDL_wgi_xinput.cpp" />'
+    if ($filesText.Contains($targetLine) -and -not $filesText.Contains("SDL_wgi_xinput.cpp")) {
+        $filesText = $filesText.Replace($targetLine, "$targetLine`r`n            $wgiXinputLine")
+        $filesModified = $true
+    }
+
+    if ($filesModified) {
         [System.IO.File]::WriteAllText($sdlFilesXml, $filesText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlFilesXml -> added SDL_wasapi.c to winrt section"
+        Write-Host "[Patched] $sdlFilesXml -> added SDL_wasapi.c + SDL_wgi_xinput.cpp to winrt section"
+    }
+}
+
+# 2b. Create SDL_wgi_xinput.cpp & patch SDL_xinputjoystick.c + SDL_windowsjoystick.c:
+#     On Xbox One / Xbox Series X|S UWP, xinputuap.lib returns ERROR_DEVICE_NOT_CONNECTED!
+#     Bridge Windows::Gaming::Input::Gamepad directly into SDL_XInput* so all Xbox buttons,
+#     LB/RB bumpers, LT/RT analog triggers, D-Pad, sticks, L3/R3, Start/Back, and rumble work natively!
+$sdlWinrtCoreDir = Join-Path $limeRoot "project\lib\sdl\src\core\winrt"
+if (Test-Path $sdlWinrtCoreDir) {
+    $wgiCppPath = Join-Path $sdlWinrtCoreDir "SDL_wgi_xinput.cpp"
+    $wgiCppContent = @'
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <Xinput.h>
+#include <string.h>
+#include <math.h>
+
+extern "C" {
+#ifndef HAVE_XINPUT_GAMEPAD_EX
+typedef struct {
+    WORD wButtons;
+    BYTE bLeftTrigger;
+    BYTE bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+    DWORD dwPaddingReserved;
+} XINPUT_GAMEPAD_EX;
+#endif
+
+#ifndef HAVE_XINPUT_STATE_EX
+typedef struct {
+    DWORD dwPacketNumber;
+    XINPUT_GAMEPAD_EX Gamepad;
+} XINPUT_STATE_EX;
+#endif
+
+typedef struct {
+    BYTE BatteryType;
+    BYTE BatteryLevel;
+} XINPUT_BATTERY_INFORMATION_EX;
+
+typedef DWORD (WINAPI *XInputGetState_t)(DWORD dwUserIndex, XINPUT_STATE_EX* pState);
+typedef DWORD (WINAPI *XInputSetState_t)(DWORD dwUserIndex, XINPUT_VIBRATION* pVibration);
+typedef DWORD (WINAPI *XInputGetCapabilities_t)(DWORD dwUserIndex, DWORD dwFlags, XINPUT_CAPABILITIES* pCapabilities);
+typedef DWORD (WINAPI *XInputGetBatteryInformation_t)(DWORD dwUserIndex, BYTE devType, XINPUT_BATTERY_INFORMATION_EX* pBatteryInformation);
+
+XInputGetState_t SDL_XInputGetState = NULL;
+XInputSetState_t SDL_XInputSetState = NULL;
+XInputGetCapabilities_t SDL_XInputGetCapabilities = NULL;
+XInputGetBatteryInformation_t SDL_XInputGetBatteryInformation = NULL;
+DWORD SDL_XInputVersion = 0;
+}
+
+namespace sdl_uwp_wgi {
+
+static INIT_ONCE g_wgiOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_wgiLock;
+static XINPUT_GAMEPAD_EX g_lastPad[XUSER_MAX_COUNT] = {};
+static DWORD g_packetNum[XUSER_MAX_COUNT] = { 1, 1, 1, 1 };
+
+static BOOL CALLBACK InitWgiOnce(PINIT_ONCE, PVOID, PVOID*)
+{
+    InitializeCriticalSection(&g_wgiLock);
+    return TRUE;
+}
+
+static inline double Clamp01(double v)
+{
+    if (v < 0.0) return 0.0;
+    if (v > 1.0) return 1.0;
+    return v;
+}
+
+static inline SHORT ClampThumb(double v)
+{
+    if (v <= -1.0) return -32767;
+    if (v >= 1.0) return 32767;
+    return (SHORT)(v * 32767.0);
+}
+
+static Windows::Gaming::Input::Gamepad^ GetWgiPad(DWORD idx)
+{
+    if (idx >= XUSER_MAX_COUNT) return nullptr;
+    try {
+        auto pads = Windows::Gaming::Input::Gamepad::Gamepads;
+        if (pads != nullptr && idx < pads->Size) {
+            return pads->GetAt(idx);
+        }
+    } catch (...) {}
+    return nullptr;
+}
+
+static DWORD WINAPI WGI_XInputGetCapabilities(DWORD dwUserIndex, DWORD dwFlags, XINPUT_CAPABILITIES* pCapabilities)
+{
+    InitOnceExecuteOnce(&g_wgiOnce, InitWgiOnce, nullptr, nullptr);
+    if (!pCapabilities || dwUserIndex >= XUSER_MAX_COUNT) {
+        return ERROR_BAD_ARGUMENTS;
+    }
+
+    EnterCriticalSection(&g_wgiLock);
+    auto pad = GetWgiPad(dwUserIndex);
+    LeaveCriticalSection(&g_wgiLock);
+
+    if (pad != nullptr) {
+        memset(pCapabilities, 0, sizeof(*pCapabilities));
+        pCapabilities->Type = XINPUT_DEVTYPE_GAMEPAD;
+        pCapabilities->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+        pCapabilities->Flags = 0;
+        pCapabilities->Gamepad.wButtons = 0xF3FF;
+        pCapabilities->Gamepad.bLeftTrigger = 0xFF;
+        pCapabilities->Gamepad.bRightTrigger = 0xFF;
+        pCapabilities->Gamepad.sThumbLX = 32767;
+        pCapabilities->Gamepad.sThumbLY = 32767;
+        pCapabilities->Gamepad.sThumbRX = 32767;
+        pCapabilities->Gamepad.sThumbRY = 32767;
+        pCapabilities->Vibration.wLeftMotorSpeed = 0xFFFF;
+        pCapabilities->Vibration.wRightMotorSpeed = 0xFFFF;
+        return ERROR_SUCCESS;
+    }
+
+    return XInputGetCapabilities(dwUserIndex, dwFlags, pCapabilities);
+}
+
+static DWORD WINAPI WGI_XInputGetState(DWORD dwUserIndex, XINPUT_STATE_EX* pState)
+{
+    InitOnceExecuteOnce(&g_wgiOnce, InitWgiOnce, nullptr, nullptr);
+    if (!pState || dwUserIndex >= XUSER_MAX_COUNT) {
+        return ERROR_BAD_ARGUMENTS;
+    }
+
+    EnterCriticalSection(&g_wgiLock);
+    auto pad = GetWgiPad(dwUserIndex);
+    if (pad != nullptr) {
+        try {
+            auto r = pad->GetCurrentReading();
+            using Windows::Gaming::Input::GamepadButtons;
+            const unsigned int b = static_cast<unsigned int>(r.Buttons);
+            XINPUT_GAMEPAD_EX gp = {};
+
+            if (b & static_cast<unsigned int>(GamepadButtons::DPadUp))          gp.wButtons |= XINPUT_GAMEPAD_DPAD_UP;
+            if (b & static_cast<unsigned int>(GamepadButtons::DPadDown))        gp.wButtons |= XINPUT_GAMEPAD_DPAD_DOWN;
+            if (b & static_cast<unsigned int>(GamepadButtons::DPadLeft))        gp.wButtons |= XINPUT_GAMEPAD_DPAD_LEFT;
+            if (b & static_cast<unsigned int>(GamepadButtons::DPadRight))       gp.wButtons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+            if (b & static_cast<unsigned int>(GamepadButtons::Menu))            gp.wButtons |= XINPUT_GAMEPAD_START;
+            if (b & static_cast<unsigned int>(GamepadButtons::View))            gp.wButtons |= XINPUT_GAMEPAD_BACK;
+            if (b & static_cast<unsigned int>(GamepadButtons::LeftThumbstick))  gp.wButtons |= XINPUT_GAMEPAD_LEFT_THUMB;
+            if (b & static_cast<unsigned int>(GamepadButtons::RightThumbstick)) gp.wButtons |= XINPUT_GAMEPAD_RIGHT_THUMB;
+            if (b & static_cast<unsigned int>(GamepadButtons::LeftShoulder))    gp.wButtons |= XINPUT_GAMEPAD_LEFT_SHOULDER;
+            if (b & static_cast<unsigned int>(GamepadButtons::RightShoulder))   gp.wButtons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            if (b & static_cast<unsigned int>(GamepadButtons::A))               gp.wButtons |= XINPUT_GAMEPAD_A;
+            if (b & static_cast<unsigned int>(GamepadButtons::B))               gp.wButtons |= XINPUT_GAMEPAD_B;
+            if (b & static_cast<unsigned int>(GamepadButtons::X))               gp.wButtons |= XINPUT_GAMEPAD_X;
+            if (b & static_cast<unsigned int>(GamepadButtons::Y))               gp.wButtons |= XINPUT_GAMEPAD_Y;
+
+            gp.bLeftTrigger  = (BYTE)(Clamp01(r.LeftTrigger) * 255.0 + 0.5);
+            gp.bRightTrigger = (BYTE)(Clamp01(r.RightTrigger) * 255.0 + 0.5);
+            gp.sThumbLX = ClampThumb(r.LeftThumbstickX);
+            gp.sThumbLY = ClampThumb(r.LeftThumbstickY);
+            gp.sThumbRX = ClampThumb(r.RightThumbstickX);
+            gp.sThumbRY = ClampThumb(r.RightThumbstickY);
+
+            if (memcmp(&gp, &g_lastPad[dwUserIndex], sizeof(gp)) != 0) {
+                g_lastPad[dwUserIndex] = gp;
+                g_packetNum[dwUserIndex]++;
+                if (g_packetNum[dwUserIndex] == 0) g_packetNum[dwUserIndex] = 1;
+            }
+
+            pState->dwPacketNumber = g_packetNum[dwUserIndex];
+            pState->Gamepad = gp;
+            LeaveCriticalSection(&g_wgiLock);
+            return ERROR_SUCCESS;
+        } catch (...) {}
+    }
+    LeaveCriticalSection(&g_wgiLock);
+
+    memset(pState, 0, sizeof(*pState));
+    return XInputGetState(dwUserIndex, reinterpret_cast<XINPUT_STATE*>(pState));
+}
+
+static DWORD WINAPI WGI_XInputSetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVibration)
+{
+    InitOnceExecuteOnce(&g_wgiOnce, InitWgiOnce, nullptr, nullptr);
+    if (!pVibration || dwUserIndex >= XUSER_MAX_COUNT) {
+        return ERROR_BAD_ARGUMENTS;
+    }
+
+    EnterCriticalSection(&g_wgiLock);
+    auto pad = GetWgiPad(dwUserIndex);
+    if (pad != nullptr) {
+        try {
+            Windows::Gaming::Input::GamepadVibration vib = {};
+            vib.LeftMotor = (double)pVibration->wLeftMotorSpeed / 65535.0;
+            vib.RightMotor = (double)pVibration->wRightMotorSpeed / 65535.0;
+            pad->Vibration = vib;
+            LeaveCriticalSection(&g_wgiLock);
+            return ERROR_SUCCESS;
+        } catch (...) {}
+    }
+    LeaveCriticalSection(&g_wgiLock);
+
+    return XInputSetState(dwUserIndex, pVibration);
+}
+
+static DWORD WINAPI WGI_XInputGetBatteryInformation(DWORD dwUserIndex, BYTE devType, XINPUT_BATTERY_INFORMATION_EX* pBatteryInformation)
+{
+    if (!pBatteryInformation || dwUserIndex >= XUSER_MAX_COUNT) {
+        return ERROR_BAD_ARGUMENTS;
+    }
+    EnterCriticalSection(&g_wgiLock);
+    auto pad = GetWgiPad(dwUserIndex);
+    LeaveCriticalSection(&g_wgiLock);
+    if (pad != nullptr) {
+        pBatteryInformation->BatteryType = BATTERY_TYPE_WIRED;
+        pBatteryInformation->BatteryLevel = BATTERY_LEVEL_FULL;
+        return ERROR_SUCCESS;
+    }
+    return XInputGetBatteryInformation(dwUserIndex, devType, reinterpret_cast<XINPUT_BATTERY_INFORMATION*>(pBatteryInformation));
+}
+
+} // namespace sdl_uwp_wgi
+
+extern "C" {
+
+int WIN_LoadXInputDLL(void)
+{
+    SDL_XInputGetState = &sdl_uwp_wgi::WGI_XInputGetState;
+    SDL_XInputSetState = &sdl_uwp_wgi::WGI_XInputSetState;
+    SDL_XInputGetCapabilities = &sdl_uwp_wgi::WGI_XInputGetCapabilities;
+    SDL_XInputGetBatteryInformation = &sdl_uwp_wgi::WGI_XInputGetBatteryInformation;
+    SDL_XInputVersion = (1 << 16) | 4;
+    return 0;
+}
+
+void WIN_UnloadXInputDLL(void)
+{
+}
+
+} // extern "C"
+'@
+    [System.IO.File]::WriteAllText($wgiCppPath, $wgiCppContent.Trim(), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "[Created] $wgiCppPath -> Windows::Gaming::Input::Gamepad bridge for Xbox Series X|S"
+}
+
+$sdlXinputJoyC = Join-Path $limeRoot "project\lib\sdl\src\joystick\windows\SDL_xinputjoystick.c"
+if (Test-Path $sdlXinputJoyC) {
+    $xjText = [System.IO.File]::ReadAllText($sdlXinputJoyC)
+    $oldCustomName = 'name = SDL_GetCustomJoystickName(vendor, product);'
+    $newCustomName = "#ifdef __WINRT__`r`n    name = NULL;`r`n#else`r`n    name = SDL_GetCustomJoystickName(vendor, product);`r`n#endif"
+    if ($xjText.Contains($oldCustomName) -and -not $xjText.Contains("#ifdef __WINRT__`r`n    name = NULL;")) {
+        $xjText = $xjText.Replace($oldCustomName, $newCustomName)
+        [System.IO.File]::WriteAllText($sdlXinputJoyC, $xjText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlXinputJoyC -> report 'XInput Controller' name on WinRT for FlxGamepad XINPUT model"
+    }
+}
+
+$sdlWinJoyC = Join-Path $limeRoot "project\lib\sdl\src\joystick\windows\SDL_windowsjoystick.c"
+if (Test-Path $sdlWinJoyC) {
+    $wjText = [System.IO.File]::ReadAllText($sdlWinJoyC)
+    $oldWait = 'SDL_CondWaitTimeout(s_condJoystickThread, s_mutexJoyStickEnum, 1000);'
+    $newWait = 'SDL_CondWaitTimeout(s_condJoystickThread, s_mutexJoyStickEnum, 250);'
+    if ($wjText.Contains($oldWait)) {
+        $wjText = $wjText.Replace($oldWait, $newWait)
+        [System.IO.File]::WriteAllText($sdlWinJoyC, $wjText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWinJoyC -> 250ms Xbox controller hotplug polling"
     }
 }
 
@@ -542,6 +829,30 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
+    $oldAcBack = @"
+    SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_AC_BACK);
+    SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_AC_BACK);
+"@
+    $newAcBack = @"
+    bool hasWgiGamepad = false;
+    try {
+        auto pads = Windows::Gaming::Input::Gamepad::Gamepads;
+        hasWgiGamepad = (pads != nullptr && pads->Size > 0);
+    } catch (...) {}
+    if (!hasWgiGamepad) {
+        SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_AC_BACK);
+        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_AC_BACK);
+    }
+"@
+    if ($appText -match 'SDL_SendKeyboardKey\(SDL_PRESSED,\s*SDL_SCANCODE_AC_BACK\);' -and -not $appText.Contains("hasWgiGamepad")) {
+        $appText = [regex]::Replace(
+            $appText,
+            'SDL_SendKeyboardKey\(SDL_PRESSED,\s*SDL_SCANCODE_AC_BACK\);\s*SDL_SendKeyboardKey\(SDL_RELEASED,\s*SDL_SCANCODE_AC_BACK\);',
+            $newAcBack.Trim()
+        )
+        $appModified = $true
+    }
+
     $hintAnchor = 'SDL_AddHintCallback(SDL_HINT_ORIENTATIONS, WINRT_SetDisplayOrientationsPreference, NULL);'
     if ($appText.Contains($hintAnchor) -and -not $appText.Contains("HdmiDisplayInformation::GetForCurrentView")) {
         $hdmi120Block = @'
@@ -725,10 +1036,20 @@ if (Test-Path $sdlWinrtKbdCpp) {
     $kbdText = [System.IO.File]::ReadAllText($sdlWinrtKbdCpp)
     if (-not $kbdText.Contains("vk >= 195 && vk <= 218")) {
         $oldKeyLine = 'SDL_Scancode sdlScancode = WINRT_TranslateKeycode((int)args->VirtualKey, args->KeyStatus.ScanCode);'
-        $newKeyLine = "const int vk = (int)args->VirtualKey;`r`n    if ((vk >= 195 && vk <= 218) || (vk >= 136 && vk <= 143)) { return; }`r`n    SDL_Scancode sdlScancode = WINRT_TranslateKeycode(vk, args->KeyStatus.ScanCode);"
-        $kbdText = $kbdText.Replace($oldKeyLine, $newKeyLine)
+        $newKeyLine = @'
+const int vk = (int)args->VirtualKey;
+    if ((vk >= 195 && vk <= 218) || (vk >= 136 && vk <= 143)) { return; }
+    if (args->KeyStatus.ScanCode == 0) {
+        try {
+            auto pads = Windows::Gaming::Input::Gamepad::Gamepads;
+            if (pads != nullptr && pads->Size > 0) { return; }
+        } catch (...) {}
+    }
+    SDL_Scancode sdlScancode = WINRT_TranslateKeycode(vk, args->KeyStatus.ScanCode);
+'@
+        $kbdText = $kbdText.Replace($oldKeyLine, $newKeyLine.Trim())
         [System.IO.File]::WriteAllText($sdlWinrtKbdCpp, $kbdText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtKbdCpp -> filtered VirtualKey::Gamepad* ghost keyboard events"
+        Write-Host "[Patched] $sdlWinrtKbdCpp -> filtered VirtualKey::Gamepad* and ScanCode==0 ghost keyboard events"
     }
 }
 

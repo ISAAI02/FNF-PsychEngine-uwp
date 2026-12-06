@@ -52,11 +52,11 @@ class Mods
 		var list:Array<String> = [];
 		#if MODS_ALLOWED
 		var modsFolder:String = Paths.mods();
-		if(FileSystem.exists(modsFolder)) {
+		if(Paths.fastExists(modsFolder)) {
 			for (folder in Paths.readDirectory(modsFolder))
 			{
 				var path = haxe.io.Path.join([modsFolder, folder]);
-				if (FileSystem.isDirectory(path) && !ignoreModFolders.contains(folder.toLowerCase()) && !list.contains(folder))
+				if (Paths.fastIsDirectory(path) && !ignoreModFolders.contains(folder.toLowerCase()) && !list.contains(folder))
 					list.push(folder);
 			}
 		}
@@ -95,14 +95,14 @@ class Mods
 	{
 		var foldersToCheck:Array<String> = [];
 		//Main folder
-		if(FileSystem.exists(path + fileToFind))
+		if(Paths.fastExists(path + fileToFind))
 			foldersToCheck.push(path + fileToFind);
 
 		// Week folder
 		if(Paths.currentLevel != null && Paths.currentLevel != path)
 		{
 			var pth:String = Paths.getFolderPath(fileToFind, Paths.currentLevel);
-			if(!foldersToCheck.contains(pth) && FileSystem.exists(pth))
+			if(!foldersToCheck.contains(pth) && Paths.fastExists(pth))
 				foldersToCheck.push(pth);
 		}
 
@@ -113,18 +113,18 @@ class Mods
 			for(mod in Mods.getGlobalMods())
 			{
 				var folder:String = Paths.mods(mod + '/' + fileToFind);
-				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
+				if(Paths.fastExists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
 			}
 
 			// Then "PsychEngine/mods/" main folder
 			var folder:String = Paths.mods(fileToFind);
-			if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(Paths.mods(fileToFind));
+			if(Paths.fastExists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(Paths.mods(fileToFind));
 
 			// And lastly, the loaded mod's folder
 			if(Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
 			{
 				var folder:String = Paths.mods(Mods.currentModDirectory + '/' + fileToFind);
-				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
+				if(Paths.fastExists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
 			}
 		}
 		#end
@@ -137,10 +137,10 @@ class Mods
 		if(folder == null) folder = Mods.currentModDirectory;
 
 		var path = Paths.mods(folder + '/pack.json');
-		if(FileSystem.exists(path)) {
+		if(Paths.fastExists(path)) {
 			try {
 				#if sys
-				var rawJson:String = File.getContent(path);
+				var rawJson:String = Paths.getCachedText(path);
 				#else
 				var rawJson:String = Assets.getText(path);
 				#end
@@ -154,7 +154,20 @@ class Mods
 	}
 
 	public static var updatedOnState:Bool = false;
+	private static var _cachedModsList:ModsList = null;
+
+	public static function reloadModListOnce():Void
+	{
+		_cachedModsList = null;
+		updatedOnState = false;
+		updateModList();
+	}
+
 	inline public static function parseList():ModsList {
+		#if winrt
+		if (_cachedModsList != null)
+			return _cachedModsList;
+		#end
 		if(!updatedOnState) updateModList();
 		var list:ModsList = {enabled: [], disabled: [], all: []};
 
@@ -177,15 +190,15 @@ class Mods
 			trace(e);
 		}
 		#end
+		#if winrt
+		_cachedModsList = list;
+		#end
 		return list;
 	}
 	
 	private static function updateModList()
 	{
 		#if MODS_ALLOWED
-		#if winrt
-		StorageUtil.refreshUSBModsRoot(true);
-		#end
 		Paths.clearDirCache();
 		// Find all that are already ordered
 		var list:Array<Array<Dynamic>> = [];
@@ -196,7 +209,7 @@ class Mods
 			{
 				var dat:Array<String> = mod.split("|");
 				var folder:String = dat[0];
-				if(folder.trim().length > 0 && FileSystem.exists(Paths.mods(folder)) && FileSystem.isDirectory(Paths.mods(folder)) && !added.contains(folder))
+				if(folder.trim().length > 0 && Paths.fastExists(Paths.mods(folder)) && Paths.fastIsDirectory(Paths.mods(folder)) && !added.contains(folder))
 				{
 					added.push(folder);
 					list.push([folder, (dat[1] == "1")]);
@@ -209,7 +222,7 @@ class Mods
 		// Scan for folders that aren't on modsList.txt yet
 		for (folder in getModDirectories())
 		{
-			if(folder.trim().length > 0 && FileSystem.exists(Paths.mods(folder)) && FileSystem.isDirectory(Paths.mods(folder)) &&
+			if(folder.trim().length > 0 && Paths.fastExists(Paths.mods(folder)) && Paths.fastIsDirectory(Paths.mods(folder)) &&
 			!ignoreModFolders.contains(folder.toLowerCase()) && !added.contains(folder))
 			{
 				added.push(folder);
@@ -230,10 +243,7 @@ class Mods
 		try {
 			File.saveContent(StorageUtil.getModsListPath(), fileStr);
 		} catch(e:Dynamic) { trace(e); }
-		try {
-			if (FileSystem.exists(Paths.mods()))
-				File.saveContent(StorageUtil.getExternalStorageDirectory() + 'modsList.txt', fileStr);
-		} catch(e:Dynamic) {}
+		_cachedModsList = null;
 		#else
 		File.saveContent(#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt', fileStr);
 		#end

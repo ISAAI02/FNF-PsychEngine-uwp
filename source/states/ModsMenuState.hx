@@ -67,7 +67,9 @@ class ModsMenuState extends MusicBeatState
 		Paths.clearUnusedMemory();
 		persistentUpdate = false;
 
+		#if !winrt
 		Mods.updatedOnState = false;
+		#end
 		modsList = Mods.parseList();
 		Mods.loadTopMod();
 
@@ -348,10 +350,10 @@ class ModsMenuState extends MusicBeatState
 		#if winrt
 		if (!exiting && FlxG.gamepads.anyJustPressed(Y))
 		{
-			StorageUtil.refreshUSBModsRoot(true);
-			Mods.updatedOnState = false;
+			exiting = true;
+			saveTxt();
 			FlxG.sound.play(Paths.sound('scrollMenu'), 0.6);
-			reload();
+			MusicBeatState.switchState(new states.XboxModsPreloadState(true));
 			return;
 		}
 		#end
@@ -593,6 +595,7 @@ class ModsMenuState extends MusicBeatState
 			noModsSine += 180 * elapsed;
 			noModsTxt.alpha = 1 - Math.sin((Math.PI * noModsSine) / 180);
 			
+			#if !winrt
 			// Keep refreshing mods list every 2 seconds until you add a mod on the folder
 			nextAttempt -= elapsed;
 			if(nextAttempt < 0)
@@ -607,6 +610,7 @@ class ModsMenuState extends MusicBeatState
 					reload();
 				}
 			}
+			#end
 		}
 		super.update(elapsed);
 	}
@@ -792,10 +796,14 @@ class ModsMenuState extends MusicBeatState
 	{
 		saveTxt();
 		FlxG.autoPause = ClientPrefs.data.autoPause;
+		#if winrt
+		MusicBeatState.switchState(new states.XboxModsPreloadState(true));
+		#else
 		FlxTransitionableState.skipNextTransIn = true;
 		FlxTransitionableState.skipNextTransOut = true;
 		var curMod:ModItem = modsGroup.members[curSelectedMod];
 		MusicBeatState.switchState(new ModsMenuState(curMod != null ? curMod.folder : null));
+		#end
 	}
 	
 	function saveTxt()
@@ -816,10 +824,7 @@ class ModsMenuState extends MusicBeatState
 		try {
 			File.saveContent(StorageUtil.getModsListPath(), fileStr);
 		} catch(e:Dynamic) { trace(e); }
-		try {
-			if (FileSystem.exists(Paths.mods()))
-				File.saveContent(StorageUtil.getExternalStorageDirectory() + 'modsList.txt', fileStr);
-		} catch(e:Dynamic) {}
+		Mods.reloadModListOnce();
 		#else
 		var path:String = #if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt';
 		File.saveContent(path, fileStr);
