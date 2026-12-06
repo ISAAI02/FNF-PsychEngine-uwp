@@ -63,7 +63,7 @@ class XboxModsPreloadState extends MusicBeatState
 
 		final vcrFont:String = 'assets/fonts/vcr.ttf';
 
-		titleTxt = new FlxText(160, 240, FlxG.width - 320, 'CARGANDO MODS DESDE USB (xbox/mods)', 28);
+		titleTxt = new FlxText(160, 240, FlxG.width - 320, 'PREPARANDO LISTA DE MODS Y CANCIONES (USB)', 26);
 		titleTxt.setFormat(vcrFont, 28, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		titleTxt.borderSize = 2;
 		add(titleTxt);
@@ -123,8 +123,8 @@ class XboxModsPreloadState extends MusicBeatState
 			else if (phase == 1)
 			{
 				statusTxt.text = (curMod != null && curMod.length > 0)
-					? 'Escaneando mod: $curMod ($total archivos encontrados)...'
-					: 'Escaneando archivos en xbox/mods ($total encontrados)...';
+					? 'Buscando weeks, data y canciones en: $curMod...'
+					: 'Buscando weeks, data y canciones en xbox/mods...';
 				displayPercent = 12;
 				percentTxt.text = 'Escaneando...';
 			}
@@ -138,7 +138,7 @@ class XboxModsPreloadState extends MusicBeatState
 
 				final shownPct:Int = Math.floor(targetPct);
 				final modLabel:String = (curMod != null && curMod.length > 0) ? curMod : 'mods';
-				statusTxt.text = 'Copiando a cache temporal: $modLabel ($done / $total archivos)';
+				statusTxt.text = 'Preparando Freeplay y Mods: $modLabel ($done / $total)';
 				percentTxt.text = '$shownPct%';
 			}
 		}
@@ -154,7 +154,7 @@ class XboxModsPreloadState extends MusicBeatState
 			}
 
 			StorageUtil.finalizeUSBModsSession();
-			Paths.rebuildModRamCache();
+			Paths.rebuildModRamCache(true);
 			Mods.reloadModListOnce();
 			Mods.pushGlobalMods();
 			Mods.loadTopMod();

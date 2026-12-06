@@ -593,12 +593,14 @@ class Paths
 	private static var _modDirsLower:Map<String, Array<String>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
 
-	public static function rebuildModRamCache():Void
+	public static function rebuildModRamCache(clearTextCache:Bool = false):Void
 	{
 		#if (sys && MODS_ALLOWED)
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
 		_modFilesLower.clear();
 		_modDirsLower.clear();
-		_modTextCache.clear();
+		if (clearTextCache)
+			_modTextCache.clear();
 		_modRamReady = false;
 
 		var rootNorm:String = haxe.io.Path.removeTrailingSlashes(mods().replace('\\', '/'));
@@ -607,6 +609,7 @@ class Paths
 		if (_modRootLower.startsWith('z:/xbox_usb_not_connected'))
 		{
 			_modRamReady = true;
+			#if (sys && target.threaded) _cacheMutex.release(); #end
 			return;
 		}
 
@@ -643,6 +646,7 @@ class Paths
 		catch (e:Dynamic) {}
 
 		_modRamReady = true;
+		#if (sys && target.threaded) _cacheMutex.release(); #end
 		#end
 	}
 
@@ -713,11 +717,22 @@ class Paths
 		var lower:String = norm.toLowerCase();
 		if (_modRamReady && lower.startsWith(_modRootLower + '/'))
 		{
+			#if (sys && target.threaded) _cacheMutex.acquire(); #end
 			if (_modTextCache.exists(lower))
-				return _modTextCache.get(lower);
+			{
+				var cached:String = _modTextCache.get(lower);
+				#if (sys && target.threaded) _cacheMutex.release(); #end
+				return cached;
+			}
+			#if (sys && target.threaded) _cacheMutex.release(); #end
+
 			var content:String = File.getContent(path);
 			if (content != null && content.length <= 524288)
+			{
+				#if (sys && target.threaded) _cacheMutex.acquire(); #end
 				_modTextCache.set(lower, content);
+				#if (sys && target.threaded) _cacheMutex.release(); #end
+			}
 			return content;
 		}
 		#end

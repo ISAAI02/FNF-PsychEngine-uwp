@@ -40,6 +40,12 @@ class LoadingState extends MusicBeatState
 	static var mutex:Mutex;
 	static var threadPool:FixedThreadPool = null;
 
+	#if winrt
+	static var pendingUsbSongSync:Bool = false;
+	static var hadUsbSongSyncThisLoad:Bool = false;
+	var usbStatusText:FlxText;
+	#end
+
 	function new(target:FlxState, stopMusic:Bool)
 	{
 		this.target = target;
@@ -100,9 +106,9 @@ class LoadingState extends MusicBeatState
 		barWidth = Std.int(barBack.width - 10);
 
 		#if HSCRIPT_ALLOWED
-		if(Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
+		if(#if winrt !pendingUsbSongSync && #end Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
 		{
-			var scriptPath:String = 'mods/${Mods.currentModDirectory}/data/LoadingScreen.hx'; //mods/My-Mod/data/LoadingScreen.hx
+			var scriptPath:String = Paths.mods('${Mods.currentModDirectory}/data/LoadingScreen.hx'); //mods/My-Mod/data/LoadingScreen.hx
 			if(FileSystem.exists(scriptPath))
 			{
 				try
@@ -171,6 +177,12 @@ class LoadingState extends MusicBeatState
 		funkay.updateHitbox();
 		addBehindBar(funkay);
 		#end
+		#if winrt
+		usbStatusText = new FlxText(150, 688, FlxG.width - 300, '', 18);
+		usbStatusText.setFormat(Paths.font("vcr.ttf"), 18, 0xFFEAD9FF, CENTER, OUTLINE_FAST, FlxColor.BLACK);
+		usbStatusText.borderSize = 1.5;
+		addBehindBar(usbStatusText);
+		#end
 		super.create();
 
 		if (stateChangeDelay <= 0 && checkLoaded())
@@ -193,17 +205,62 @@ class LoadingState extends MusicBeatState
 
 		if (!transitioning)
 		{
-			if (!finishedLoading && checkLoaded())
+			#if winrt
+			if (pendingUsbSongSync)
 			{
-				if(stateChangeDelay <= 0)
+				final syncState:Int = StorageUtil.getUSBLoadState();
+				final phase:Int = StorageUtil.getUSBLoadPhase();
+				final total:Int = StorageUtil.getUSBTotalFiles();
+				final done:Int = StorageUtil.getUSBDoneFiles();
+				final curMod:String = StorageUtil.getUSBCurrentMod();
+				final modLabel:String = (curMod != null && curMod.length > 0 && curMod != 'mods') ? curMod : 'mod';
+
+				if (syncState != 2)
 				{
-					transitioning = true;
-					onLoad();
-					return;
+					if (phase <= 1)
+					{
+						intendedPercent = 0.08;
+						if (usbStatusText != null)
+							usbStatusText.text = 'Preparando datos de $modLabel...';
+					}
+					else
+					{
+						final ratio:Float = (total > 0) ? Math.max(0.0, Math.min(1.0, done / total)) : 1.0;
+						intendedPercent = 0.08 + (0.62 * ratio);
+						if (usbStatusText != null)
+							usbStatusText.text = 'Preparando datos de $modLabel ($done / $total)...';
+					}
 				}
-				else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
+				else
+				{
+					pendingUsbSongSync = false;
+					if (usbStatusText != null)
+						usbStatusText.text = 'Cargando recursos de la cancion...';
+					Paths.rebuildModRamCache(false);
+					runPrepareToSongInternal();
+					intendedPercent = 0.72;
+				}
 			}
-			intendedPercent = loaded / loadMax;
+			else
+			#end
+			{
+				if (!finishedLoading && checkLoaded())
+				{
+					if(stateChangeDelay <= 0)
+					{
+						transitioning = true;
+						onLoad();
+						return;
+					}
+					else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
+				}
+				final rawLoadPct:Float = (!initialThreadCompleted && loadMax <= 0) ? 0.0 : ((loadMax > 0) ? (loaded / loadMax) : 1.0);
+				#if winrt
+				intendedPercent = hadUsbSongSyncThisLoad ? (0.70 + 0.30 * rawLoadPct) : rawLoadPct;
+				#else
+				intendedPercent = rawLoadPct;
+				#end
+			}
 		}
 
 		if (curPercent != intendedPercent)
@@ -328,6 +385,10 @@ class LoadingState extends MusicBeatState
 		loadMax = 0;
 		initialThreadCompleted = true;
 		isIntrusive = false;
+		#if winrt
+		pendingUsbSongSync = false;
+		hadUsbSongSyncThisLoad = false;
+		#end
 
 		FlxTransitionableState.skipNextTransIn = true;
 		if (threadPool != null) threadPool.shutdown(); // kill all workers safely
@@ -337,6 +398,10 @@ class LoadingState extends MusicBeatState
 
 	public static function checkLoaded():Bool
 	{
+		#if winrt
+		if (pendingUsbSongSync)
+			return false;
+		#end
 		for (key => bitmap in requestedBitmaps)
 		{
 			if (bitmap != null && Paths.cacheBitmap(originalBitmapKeys.get(key), bitmap) != null) {} //trace('finished preloading image $key');
@@ -365,6 +430,24 @@ class LoadingState extends MusicBeatState
 	{
 		#if !SHOW_LOADING_SCREEN
 		intrusive = false;
+		#end
+
+		#if winrt
+		if (!pendingUsbSongSync && PlayState.SONG != null && Std.isOfType(target, PlayState))
+		{
+			var targets = collectActiveModsAndSongs();
+			if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
+			{
+				pendingUsbSongSync = true;
+				hadUsbSongSyncThisLoad = true;
+				initialThreadCompleted = false;
+				loaded = 0;
+				loadMax = 100;
+				StorageUtil.startSongModSync(targets.mods, targets.songs);
+			}
+		}
+		if (pendingUsbSongSync)
+			intrusive = true;
 		#end
 
 		LoadingState.isIntrusive = intrusive;
@@ -414,6 +497,37 @@ class LoadingState extends MusicBeatState
 		threadPool = new FixedThreadPool(threadCount);
 	}
 
+	#if winrt
+	static function collectActiveModsAndSongs():{mods:Array<String>, songs:Array<String>}
+	{
+		var modsToSync:Array<String> = [];
+		if (Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
+			modsToSync.push(Mods.currentModDirectory.trim());
+		for (gm in Mods.getGlobalMods())
+			if (gm != null && gm.trim().length > 0 && !modsToSync.contains(gm.trim()))
+				modsToSync.push(gm.trim());
+
+		var songsToSync:Array<String> = [];
+		inline function addSongCandidate(raw:String):Void
+		{
+			if (raw == null) return;
+			var trimmed:String = raw.trim();
+			if (trimmed.length == 0) return;
+			var formatted:String = Paths.formatToSongPath(trimmed);
+			if (formatted.length > 0 && !songsToSync.contains(formatted))
+				songsToSync.push(formatted);
+			var lower:String = trimmed.toLowerCase();
+			if (lower.length > 0 && !songsToSync.contains(lower))
+				songsToSync.push(lower);
+		}
+		addSongCandidate(Song.loadedSongName);
+		if (PlayState.SONG != null)
+			addSongCandidate(PlayState.SONG.song);
+
+		return {mods: modsToSync, songs: songsToSync};
+	}
+	#end
+
 	public static function prepareToSong()
 	{
 		if(PlayState.SONG == null)
@@ -426,6 +540,41 @@ class LoadingState extends MusicBeatState
 			loadMax = 0;
 			initialThreadCompleted = true;
 			isIntrusive = false;
+			#if winrt
+			pendingUsbSongSync = false;
+			hadUsbSongSyncThisLoad = false;
+			#end
+			return;
+		}
+
+		#if winrt
+		var targets = collectActiveModsAndSongs();
+		if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
+		{
+			imagesToPrepare = [];
+			soundsToPrepare = [];
+			musicToPrepare = [];
+			songsToPrepare = [];
+			loaded = 0;
+			loadMax = 100;
+			initialThreadCompleted = false;
+			pendingUsbSongSync = true;
+			hadUsbSongSyncThisLoad = true;
+			StorageUtil.startSongModSync(targets.mods, targets.songs);
+			return;
+		}
+		pendingUsbSongSync = false;
+		hadUsbSongSyncThisLoad = false;
+		#end
+
+		runPrepareToSongInternal();
+	}
+
+	static function runPrepareToSongInternal()
+	{
+		if (PlayState.SONG == null)
+		{
+			initialThreadCompleted = true;
 			return;
 		}
 

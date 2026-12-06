@@ -859,12 +859,12 @@ class ModItem extends FlxSpriteGroup
 		pack = Mods.getPack(folder);
 
 		var path:String = Paths.mods('$folder/data/settings.json');
-		if(FileSystem.exists(path))
+		if(Paths.fastModOrDiskExists(path))
 		{
 			try
 			{
 				//trace('trying to load settings: $folder');
-				settings = tjson.TJSON.parse(File.getContent(path));
+				settings = tjson.TJSON.parse(Paths.getCachedText(path));
 			}
 			catch(e:Dynamic)
 			{
@@ -891,7 +891,7 @@ class ModItem extends FlxSpriteGroup
 
 		var isPixel = false;
 		var file:String = Paths.mods('$folder/pack.png');
-		if (!FileSystem.exists(file))
+		if (!Paths.fastModOrDiskExists(file))
 		{
 			file = Paths.mods('$folder/pack-pixel.png');
 			isPixel = true;
@@ -905,7 +905,7 @@ class ModItem extends FlxSpriteGroup
 			icon.loadGraphic(cachedIcon, true, 150, 150);
 			if(isPixel) icon.antialiasing = false;
 		}
-		else if (FileSystem.exists(file))
+		else if (Paths.fastModOrDiskExists(file))
 		{
 			bmp = BitmapData.fromFile(file);
 			if (bmp != null)
