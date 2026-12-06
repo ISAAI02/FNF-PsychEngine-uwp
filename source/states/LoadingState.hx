@@ -43,6 +43,7 @@ class LoadingState extends MusicBeatState
 	#if winrt
 	static var pendingUsbSongSync:Bool = false;
 	static var hadUsbSongSyncThisLoad:Bool = false;
+	static var maxUsbProgressRatio:Float = 0;
 	var usbStatusText:FlxText;
 	#end
 
@@ -208,8 +209,11 @@ class LoadingState extends MusicBeatState
 			#if winrt
 			if (pendingUsbSongSync)
 			{
+				// Stream discovered paths into RAM cache simultaneously while USB scan & copy run!
+				Paths.drainPendingModRamEntries();
+
 				final syncState:Int = StorageUtil.getUSBLoadState();
-				final phase:Int = StorageUtil.getUSBLoadPhase();
+				final stillScanning:Bool = StorageUtil.isUSBScanStillRunning();
 				final total:Int = StorageUtil.getUSBTotalFiles();
 				final done:Int = StorageUtil.getUSBDoneFiles();
 				final curMod:String = StorageUtil.getUSBCurrentMod();
@@ -217,26 +221,24 @@ class LoadingState extends MusicBeatState
 
 				if (syncState != 2)
 				{
-					if (phase <= 1)
+					final cap:Float = stillScanning ? 0.85 : 1.0;
+					final ratio:Float = (total > 0) ? (Math.max(0.0, Math.min(1.0, done / total)) * cap) : (stillScanning ? 0.08 : 1.0);
+					maxUsbProgressRatio = Math.max(maxUsbProgressRatio, ratio);
+					intendedPercent = 0.06 + (0.64 * maxUsbProgressRatio);
+					if (usbStatusText != null)
 					{
-						intendedPercent = 0.08;
-						if (usbStatusText != null)
-							usbStatusText.text = 'Preparando datos de $modLabel...';
-					}
-					else
-					{
-						final ratio:Float = (total > 0) ? Math.max(0.0, Math.min(1.0, done / total)) : 1.0;
-						intendedPercent = 0.08 + (0.62 * ratio);
-						if (usbStatusText != null)
-							usbStatusText.text = 'Preparando datos de $modLabel ($done / $total)...';
+						usbStatusText.text = (total > 0)
+							? 'Escaneando y guardando en cache: $modLabel ($done / $total)...'
+							: 'Escaneando y guardando en cache: $modLabel...';
 					}
 				}
 				else
 				{
 					pendingUsbSongSync = false;
+					maxUsbProgressRatio = 1.0;
 					if (usbStatusText != null)
 						usbStatusText.text = 'Cargando recursos de la cancion...';
-					Paths.rebuildModRamCache(false);
+					Paths.finalizeModRamCache();
 					runPrepareToSongInternal();
 					intendedPercent = 0.72;
 				}
@@ -388,6 +390,7 @@ class LoadingState extends MusicBeatState
 		#if winrt
 		pendingUsbSongSync = false;
 		hadUsbSongSyncThisLoad = false;
+		maxUsbProgressRatio = 0;
 		#end
 
 		FlxTransitionableState.skipNextTransIn = true;
@@ -440,6 +443,7 @@ class LoadingState extends MusicBeatState
 			{
 				pendingUsbSongSync = true;
 				hadUsbSongSyncThisLoad = true;
+				maxUsbProgressRatio = 0;
 				initialThreadCompleted = false;
 				loaded = 0;
 				loadMax = 100;
@@ -560,11 +564,13 @@ class LoadingState extends MusicBeatState
 			initialThreadCompleted = false;
 			pendingUsbSongSync = true;
 			hadUsbSongSyncThisLoad = true;
+			maxUsbProgressRatio = 0;
 			StorageUtil.startSongModSync(targets.mods, targets.songs);
 			return;
 		}
 		pendingUsbSongSync = false;
 		hadUsbSongSyncThisLoad = false;
+		maxUsbProgressRatio = 0;
 		#end
 
 		runPrepareToSongInternal();

@@ -114,9 +114,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: export/release/winrt/obj
-          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**') }}
+          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**', 'setup/patch-hxcpp-sys.ps1') }}
           restore-keys: |
             uwp-psych-obj-v2-
+
+      - name: Patch HXCPP WinRT Sys.cpp Heap Overrun
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\patch-hxcpp-sys.ps1"
 
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh

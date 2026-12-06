@@ -593,9 +593,107 @@ class Paths
 	private static var _modDirsLower:Map<String, Array<String>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
 
+	public static function resetModRamCache():Void
+	{
+		#if (sys && MODS_ALLOWED)
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		_modFilesLower.clear();
+		_modDirsLower.clear();
+		_modTextCache.clear();
+		_modRootLower = '';
+		_modRamReady = false;
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		#end
+	}
+
+	public static function drainPendingModRamEntries():Void
+	{
+		#if (winrt && MODS_ALLOWED)
+		var batch:String = StorageUtil.popPendingRamEntries();
+		var peekedRoot:String = StorageUtil.peekResolvedXboxRoot();
+		if ((batch == null || batch.length == 0) && (_modRootLower.length > 0 && !_modRootLower.startsWith('z:/xbox_usb_not_connected')))
+			return;
+
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		if (peekedRoot != null && peekedRoot.length > 0 && !peekedRoot.toLowerCase().startsWith('z:/xbox_usb_not_connected'))
+		{
+			var candidateRoot:String = haxe.io.Path.removeTrailingSlashes((peekedRoot + 'mods').replace('\\', '/')).toLowerCase();
+			if (candidateRoot.length > 0)
+				_modRootLower = candidateRoot;
+		}
+
+		if (batch != null && batch.length > 0)
+		{
+			for (line in batch.split('\n'))
+			{
+				if (line == null || line.length < 3) continue;
+				var isDir:Bool = (line.charCodeAt(0) == 'D'.code);
+				var clean:String = haxe.io.Path.removeTrailingSlashes(line.substr(2).replace('\\', '/'));
+				if (clean.length == 0) continue;
+				var lower:String = clean.toLowerCase();
+
+				if (isDir)
+				{
+					if (!_modDirsLower.exists(lower))
+						_modDirsLower.set(lower, []);
+				}
+				else
+				{
+					_modFilesLower.set(lower, true);
+				}
+
+				var slashIdx:Int = clean.lastIndexOf('/');
+				if (slashIdx > 0)
+				{
+					var parentClean:String = clean.substr(0, slashIdx);
+					var parentLower:String = parentClean.toLowerCase();
+					if (_modRootLower.length == 0 || parentLower == _modRootLower || parentLower.startsWith(_modRootLower + '/'))
+					{
+						var leaf:String = clean.substr(slashIdx + 1);
+						if (leaf.length > 0)
+						{
+							var arr:Array<String> = _modDirsLower.get(parentLower);
+							if (arr == null)
+							{
+								arr = [];
+								_modDirsLower.set(parentLower, arr);
+							}
+							if (!arr.contains(leaf))
+								arr.push(leaf);
+						}
+					}
+				}
+			}
+		}
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		#end
+	}
+
+	public static function finalizeModRamCache():Void
+	{
+		#if (winrt && MODS_ALLOWED)
+		drainPendingModRamEntries();
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		var rootNorm:String = haxe.io.Path.removeTrailingSlashes(mods().replace('\\', '/'));
+		_modRootLower = rootNorm.toLowerCase();
+		_modRamReady = true;
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		#end
+	}
+
 	public static function rebuildModRamCache(clearTextCache:Bool = false):Void
 	{
 		#if (sys && MODS_ALLOWED)
+		#if winrt
+		if (clearTextCache)
+		{
+			#if (sys && target.threaded) _cacheMutex.acquire(); #end
+			_modTextCache.clear();
+			#if (sys && target.threaded) _cacheMutex.release(); #end
+		}
+		finalizeModRamCache();
+		return;
+		#else
 		#if (sys && target.threaded) _cacheMutex.acquire(); #end
 		_modFilesLower.clear();
 		_modDirsLower.clear();
@@ -605,13 +703,6 @@ class Paths
 
 		var rootNorm:String = haxe.io.Path.removeTrailingSlashes(mods().replace('\\', '/'));
 		_modRootLower = rootNorm.toLowerCase();
-
-		if (_modRootLower.startsWith('z:/xbox_usb_not_connected'))
-		{
-			_modRamReady = true;
-			#if (sys && target.threaded) _cacheMutex.release(); #end
-			return;
-		}
 
 		try
 		{
@@ -647,6 +738,7 @@ class Paths
 
 		_modRamReady = true;
 		#if (sys && target.threaded) _cacheMutex.release(); #end
+		#end
 		#end
 	}
 
@@ -841,9 +933,15 @@ class Paths
 		#end
 		if(fastIsDirectory(directory))
 		{
+			#if winrt
+			for(entry in StorageUtil.safeReadDirectoryWin32(directory))
+				if(!dirs.contains(entry))
+					dirs.push(entry);
+			#else
 			for(entry in FileSystem.readDirectory(directory))
 				if(!dirs.contains(entry))
 					dirs.push(entry);
+			#end
 		}
 		#end
 		var normalized:String = haxe.io.Path.removeTrailingSlashes(directory.replace('\\', '/'));

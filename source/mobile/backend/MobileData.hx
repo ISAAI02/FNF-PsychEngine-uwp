@@ -135,7 +135,8 @@ class MobileData
 
 	public static function readDirectory(folder:String, map:Dynamic)
 	{
-		folder = folder.contains(':') ? folder.split(':')[1] : folder;
+		if (folder.indexOf(':') > 1)
+			folder = folder.split(':')[1];
 		var normalizedFolder:String = Path.removeTrailingSlashes(folder.replace('\\', '/'));
 
 		// 1. Always load built-in modes from internal APK/OpenFL Assets first as a guaranteed base
@@ -162,7 +163,7 @@ class MobileData
 		}
 
 		// 2. Override or extend with external/modded files on disk if present
-		#if MODS_ALLOWED
+		#if (MODS_ALLOWED && !winrt)
 		if (FileSystem.exists(folder) && FileSystem.isDirectory(folder))
 		{
 			for (file in FileSystem.readDirectory(folder))

@@ -11,6 +11,7 @@ class XboxModsPreloadState extends MusicBeatState
 	private var uiShown:Bool = false;
 	private var silentGrace:Float = 0.06;
 	private var finished:Bool = false;
+	private var maxTargetPct:Float = 0;
 
 	private var bg:FlxSprite;
 	private var funkay:FlxSprite;
@@ -32,6 +33,7 @@ class XboxModsPreloadState extends MusicBeatState
 		FlxTransitionableState.skipNextTransIn = true;
 		super.create();
 
+		Paths.resetModRamCache();
 		StorageUtil.startInitialUSBModsLoad();
 
 		if (returnToModsMenu)
@@ -64,7 +66,7 @@ class XboxModsPreloadState extends MusicBeatState
 		final vcrFont:String = 'assets/fonts/vcr.ttf';
 
 		titleTxt = new FlxText(160, 240, FlxG.width - 320, 'PREPARANDO LISTA DE MODS Y CANCIONES (USB)', 26);
-		titleTxt.setFormat(vcrFont, 28, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		titleTxt.setFormat(vcrFont, 26, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		titleTxt.borderSize = 2;
 		add(titleTxt);
 
@@ -90,6 +92,9 @@ class XboxModsPreloadState extends MusicBeatState
 		if (finished)
 			return;
 
+		// Stream discovered paths into RAM cache simultaneously while USB scan & copy run!
+		Paths.drainPendingModRamEntries();
+
 		final state:Int = StorageUtil.getUSBLoadState();
 		final foundMods:Bool = StorageUtil.didFindUSBMods();
 
@@ -109,36 +114,36 @@ class XboxModsPreloadState extends MusicBeatState
 
 		if (uiShown)
 		{
-			final phase:Int = StorageUtil.getUSBLoadPhase();
+			final stillScanning:Bool = StorageUtil.isUSBScanStillRunning();
 			final total:Int = StorageUtil.getUSBTotalFiles();
 			final done:Int = StorageUtil.getUSBDoneFiles();
 			final curMod:String = StorageUtil.getUSBCurrentMod();
+			final modLabel:String = (curMod != null && curMod.length > 0) ? curMod : 'xbox/mods';
 
-			if (phase <= 0)
+			if (!foundMods && state != 2)
 			{
 				statusTxt.text = 'Revisando memoria USB (xbox/mods)...';
 				displayPercent = 5;
 				percentTxt.text = '...';
 			}
-			else if (phase == 1)
+			else if (total <= 0 && stillScanning)
 			{
-				statusTxt.text = (curMod != null && curMod.length > 0)
-					? 'Buscando weeks, data y canciones en: $curMod...'
-					: 'Buscando weeks, data y canciones en xbox/mods...';
-				displayPercent = 12;
-				percentTxt.text = 'Escaneando...';
+				maxTargetPct = Math.max(maxTargetPct, 10);
+				displayPercent = FlxMath.lerp(displayPercent, maxTargetPct, FlxMath.bound(elapsed * 14, 0, 1));
+				statusTxt.text = 'Escaneando y guardando en cache: $modLabel...';
+				percentTxt.text = '${Math.floor(maxTargetPct)}%';
 			}
 			else
 			{
-				final rawPct:Float = (total > 0) ? ((done / total) * 100.0) : 100.0;
-				final targetPct:Float = Math.max(0, Math.min(100, rawPct));
-				displayPercent = FlxMath.lerp(displayPercent, targetPct, FlxMath.bound(elapsed * 14, 0, 1));
-				if (done >= total)
+				final cap:Float = stillScanning ? 88.0 : 100.0;
+				final rawPct:Float = (total > 0) ? ((done / total) * cap) : cap;
+				maxTargetPct = Math.max(maxTargetPct, Math.max(0, Math.min(cap, rawPct)));
+				displayPercent = FlxMath.lerp(displayPercent, maxTargetPct, FlxMath.bound(elapsed * 14, 0, 1));
+				if (!stillScanning && done >= total)
 					displayPercent = 100;
 
-				final shownPct:Int = Math.floor(targetPct);
-				final modLabel:String = (curMod != null && curMod.length > 0) ? curMod : 'mods';
-				statusTxt.text = 'Preparando Freeplay y Mods: $modLabel ($done / $total)';
+				final shownPct:Int = Math.floor(maxTargetPct);
+				statusTxt.text = 'Escaneando y guardando en cache: $modLabel ($done / $total)';
 				percentTxt.text = '$shownPct%';
 			}
 		}
@@ -149,12 +154,12 @@ class XboxModsPreloadState extends MusicBeatState
 			displayPercent = 100;
 			if (uiShown)
 			{
-				statusTxt.text = foundMods ? 'Indexando mods en memoria RAM...' : 'No se detectaron mods en USB.';
+				statusTxt.text = foundMods ? 'Listo.' : 'No se detectaron mods en USB.';
 				percentTxt.text = '100%';
 			}
 
 			StorageUtil.finalizeUSBModsSession();
-			Paths.rebuildModRamCache(true);
+			Paths.finalizeModRamCache();
 			Mods.reloadModListOnce();
 			Mods.pushGlobalMods();
 			Mods.loadTopMod();
