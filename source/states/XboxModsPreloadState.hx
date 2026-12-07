@@ -9,7 +9,7 @@ class XboxModsPreloadState extends MusicBeatState
 {
 	private var returnToModsMenu:Bool = false;
 	private var uiShown:Bool = false;
-	private var silentGrace:Float = 0.06;
+	private var silentGrace:Float = 0.20;
 	private var finished:Bool = false;
 	private var maxTargetPct:Float = 0;
 
@@ -98,18 +98,11 @@ class XboxModsPreloadState extends MusicBeatState
 		final state:Int = StorageUtil.getUSBLoadState();
 		final foundMods:Bool = StorageUtil.didFindUSBMods();
 
-		if (!uiShown)
+		if (!uiShown && state != 2)
 		{
-			if (foundMods)
-			{
+			silentGrace -= elapsed;
+			if (silentGrace <= 0)
 				showLoadingUI();
-			}
-			else if (state != 2)
-			{
-				silentGrace -= elapsed;
-				if (silentGrace <= 0)
-					showLoadingUI();
-			}
 		}
 
 		if (uiShown)
@@ -119,6 +112,8 @@ class XboxModsPreloadState extends MusicBeatState
 			final done:Int = StorageUtil.getUSBDoneFiles();
 			final curMod:String = StorageUtil.getUSBCurrentMod();
 			final modLabel:String = (curMod != null && curMod.length > 0) ? curMod : 'xbox/mods';
+			final directMode:Bool = StorageUtil.isDirectUsbMode();
+			final actionPrefix:String = directMode ? 'Indexando mods directo desde USB' : 'Escaneando y guardando en cache';
 
 			if (!foundMods && state != 2)
 			{
@@ -130,7 +125,7 @@ class XboxModsPreloadState extends MusicBeatState
 			{
 				maxTargetPct = Math.max(maxTargetPct, 10);
 				displayPercent = FlxMath.lerp(displayPercent, maxTargetPct, FlxMath.bound(elapsed * 14, 0, 1));
-				statusTxt.text = 'Escaneando y guardando en cache: $modLabel...';
+				statusTxt.text = '$actionPrefix: $modLabel...';
 				percentTxt.text = '${Math.floor(maxTargetPct)}%';
 			}
 			else
@@ -143,7 +138,7 @@ class XboxModsPreloadState extends MusicBeatState
 					displayPercent = 100;
 
 				final shownPct:Int = Math.floor(maxTargetPct);
-				statusTxt.text = 'Escaneando y guardando en cache: $modLabel ($done / $total)';
+				statusTxt.text = '$actionPrefix: $modLabel ($done / $total)';
 				percentTxt.text = '$shownPct%';
 			}
 		}

@@ -52,22 +52,22 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		addOption(option);
 
 		var option:Option = new Option('Game Over Vibration',
-			"If checked, your device will vibrate at game over.",
+			"If checked, your controller / device will vibrate at game over.",
 			'gameOverVibration',
 			BOOL);
 		addOption(option);
 		option.onChange = onChangeVibration;
 
 		var option:Option = new Option('Haptics Mode',
-			'Select which FNF Mobile haptic feedback effects are enabled (All, Notes Only, or None).',
+			'Select which controller / device vibration effects are enabled (All, Notes Only, or None).',
 			'hapticsMode',
 			STRING,
 			['All', 'Notes Only', 'None']);
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.6, 0.8, true);
+		option.onChange = () -> HapticUtil.vibrate(0.0, 0.06, 0.65, 0.8, true);
 		addOption(option);
 
 		var option:Option = new Option('Haptics Intensity',
-			'Adjusts the intensity of haptic feedback effects (from 0.0 to 1.0).',
+			'Adjusts the intensity of controller / device vibration effects (from 0.0 to 1.0).',
 			'hapticsIntensity',
 			FLOAT);
 		option.scrollSpeed = 0.8;
@@ -75,7 +75,7 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		option.maxValue = 1.0;
 		option.changeValue = 0.1;
 		option.decimals = 1;
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.7, 0.8, true);
+		option.onChange = () -> HapticUtil.vibrate(0.0, 0.06, 0.75, 0.8, true);
 		addOption(option);
 
 		var option:Option = new Option('Sustains as One Note',
@@ -161,6 +161,8 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 	function onChangeVibration()
 	{
 		if(ClientPrefs.data.gameOverVibration)
-			lime.ui.Haptic.vibrate(0, 500);
+			HapticUtil.vibrateGameOver(true);
+		else
+			HapticUtil.stop();
 	}
 }

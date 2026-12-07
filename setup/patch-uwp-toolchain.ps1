@@ -1874,6 +1874,151 @@ if (Test-Path $winrtSetupBat) {
     }
 }
 
+# 8b. Patch Lime SDL_rwops.c on WinRT:
+#     Enable Direct-USB <fileapifromapp.h> CreateFile2FromAppW + 64KB buffered FILE* in SDL_RWFromFile
+#     so BitmapData.fromFile, Image.fromFile, Sound.fromFile, VorbisFile.fromFile (streaming .ogg),
+#     and Font.fromFile read directly from USB drives (<USB>:/xbox/mods/...) at native PC speed!
+$sdlRwopsC = Join-Path $limeRoot "project\lib\sdl\src\file\SDL_rwops.c"
+if (Test-Path $sdlRwopsC) {
+    $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
+    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP")) {
+        $winrtRwHelper = @'
+#ifdef __WINRT__
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <fileapifromapp.h>
+#include <io.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* PSYCH_UWP_RWOPS_FROMAPP */
+static FILE *
+winrt_open_fromapp_fp(const char *file, const char *mode)
+{
+    FILE *fp = NULL;
+    wchar_t wmode[16];
+    wchar_t stackPath[520];
+    wchar_t *wpath = stackPath;
+    int wlen = 0;
+    int mlen = 0;
+    int i = 0;
+    DWORD access = GENERIC_READ;
+    DWORD disp = OPEN_EXISTING;
+    int osfFlags = _O_RDONLY;
+    int hasW = 0, hasA = 0, hasPlus = 0, hasB = 0;
+    CREATEFILE2_EXTENDED_PARAMETERS ext;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    int fd = -1;
+
+    if (!file || !*file || !mode || !*mode) {
+        return NULL;
+    }
+
+    fopen_s(&fp, file, mode);
+    if (fp != NULL) {
+        return fp;
+    }
+
+    mlen = MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16);
+    if (mlen <= 0) {
+        return NULL;
+    }
+
+    wlen = MultiByteToWideChar(CP_UTF8, 0, file, -1, NULL, 0);
+    if (wlen <= 0) {
+        return NULL;
+    }
+    if (wlen > 512) {
+        wpath = (wchar_t *)SDL_malloc((size_t)wlen * sizeof(wchar_t));
+        if (!wpath) {
+            return NULL;
+        }
+    }
+    MultiByteToWideChar(CP_UTF8, 0, file, -1, wpath, wlen);
+    for (i = 0; wpath[i] != 0; ++i) {
+        if (wpath[i] == L'/') {
+            wpath[i] = L'\\';
+        }
+    }
+
+    if (_wfopen_s(&fp, wpath, wmode) == 0 && fp != NULL) {
+        if (wpath != stackPath) {
+            SDL_free(wpath);
+        }
+        return fp;
+    }
+
+    for (i = 0; wmode[i] != 0; ++i) {
+        if (wmode[i] == L'w') hasW = 1;
+        else if (wmode[i] == L'a') hasA = 1;
+        else if (wmode[i] == L'+') hasPlus = 1;
+        else if (wmode[i] == L'b') hasB = 1;
+    }
+    if (hasW) {
+        access = hasPlus ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_WRITE;
+        disp = CREATE_ALWAYS;
+        osfFlags = hasPlus ? _O_RDWR : _O_WRONLY;
+    } else if (hasA) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_ALWAYS;
+        osfFlags = (hasPlus ? _O_RDWR : _O_WRONLY) | _O_APPEND;
+    } else if (hasPlus) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_EXISTING;
+        osfFlags = _O_RDWR;
+    }
+    osfFlags |= (hasB ? _O_BINARY : _O_TEXT);
+
+    memset(&ext, 0, sizeof(ext));
+    ext.dwSize = sizeof(ext);
+    ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+
+    hFile = CreateFile2FromAppW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+    if (wpath != stackPath) {
+        SDL_free(wpath);
+    }
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+
+    fd = _open_osfhandle((intptr_t)hFile, osfFlags);
+    if (fd == -1) {
+        CloseHandle(hFile);
+        return NULL;
+    }
+    fp = _wfdopen(fd, wmode);
+    if (!fp) {
+        _close(fd);
+        return NULL;
+    }
+    if (!hasW && !hasA && !hasPlus) {
+        setvbuf(fp, NULL, _IOFBF, 65536);
+    }
+    return fp;
+}
+#endif
+'@
+        $rwIncludeAnchor = '#include "SDL_rwops.h"'
+        if (-not $rwText.Contains($rwIncludeAnchor)) {
+            throw "Could not find SDL_rwops.h anchor in $sdlRwopsC"
+        }
+        $rwText = $rwText.Replace($rwIncludeAnchor, "$rwIncludeAnchor`r`n$winrtRwHelper")
+
+        $oldWinrtOpen = '(?s)#elif\s+__WINRT__\s+FILE\s*\*fp\s*=\s*NULL;\s+fopen_s\(&fp,\s*file,\s*mode\);'
+        $newWinrtOpen = "#elif __WINRT__`r`n        FILE *fp = winrt_open_fromapp_fp(file, mode);"
+        if ($rwText -notmatch $oldWinrtOpen) {
+            throw "Could not locate __WINRT__ fopen_s block in $sdlRwopsC"
+        }
+        $rwText = [regex]::Replace($rwText, $oldWinrtOpen, $newWinrtOpen, 1)
+        [System.IO.File]::WriteAllText($sdlRwopsC, $rwText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlRwopsC -> enabled Direct-USB CreateFile2FromAppW + 64KB buffer in SDL_RWFromFile"
+    }
+}
+
 # 9. Build pure ANSI C Lua 5.1.5 static library (lua51-uwp64.lib) + bit/jit compat for linc_luajit on winrt
 #    (Xbox UWP forbids LuaJIT's dynamic RWX codegen pages, while standard ANSI C Lua 5.1 runs 100% natively!)
 $lincLuaRoot = $null
@@ -1889,23 +2034,33 @@ if ($lincLuaRoot -and (Test-Path $lincLuaRoot)) {
     $uwpLuaLibDir = Join-Path $lincLuaRoot "lib\lua\lib\WinRT64"
     $uwpLuaLib = Join-Path $uwpLuaLibDir "lua51-uwp64.lib"
 
-    if (-not (Test-Path $uwpLuaLib)) {
+    $existingCompatC = Join-Path $uwpLuaDir "lua-5.1.5\src\luajit_uwp_compat.c"
+    $needsLuaBuild = (-not (Test-Path $uwpLuaLib)) -or (-not (Test-Path $existingCompatC)) -or (-not ([System.IO.File]::ReadAllText($existingCompatC)).Contains("lua_uwp_fopen"))
+    if ($needsLuaBuild) {
+        if (Test-Path (Join-Path $uwpLuaDir "lua-5.1.5")) {
+            Remove-Item -Recurse -Force (Join-Path $uwpLuaDir "lua-5.1.5")
+        }
+        if (Test-Path (Join-Path $uwpLuaDir "obj64")) {
+            Remove-Item -Recurse -Force (Join-Path $uwpLuaDir "obj64")
+        }
         New-Item -ItemType Directory -Force -Path $uwpLuaDir | Out-Null
         New-Item -ItemType Directory -Force -Path $uwpLuaLibDir | Out-Null
 
         $luaTgz = Join-Path $uwpLuaDir "lua-5.1.5.tar.gz"
-        $downloadedLua = $false
-        foreach ($luaUrl in @(
-            "https://www.lua.org/ftp/lua-5.1.5.tar.gz",
-            "https://mirrors.kernel.org/slackware/slackware64-14.2/source/d/lua/lua-5.1.5.tar.gz"
-        )) {
-            try {
-                Invoke-WebRequest -Uri $luaUrl -UseBasicParsing -OutFile $luaTgz
-                if ((Test-Path $luaTgz) -and ((Get-Item $luaTgz).Length -gt 100000)) {
-                    $downloadedLua = $true
-                    break
-                }
-            } catch {}
+        $downloadedLua = (Test-Path $luaTgz) -and ((Get-Item $luaTgz).Length -gt 100000)
+        if (-not $downloadedLua) {
+            foreach ($luaUrl in @(
+                "https://www.lua.org/ftp/lua-5.1.5.tar.gz",
+                "https://mirrors.kernel.org/slackware/slackware64-14.2/source/d/lua/lua-5.1.5.tar.gz"
+            )) {
+                try {
+                    Invoke-WebRequest -Uri $luaUrl -UseBasicParsing -OutFile $luaTgz
+                    if ((Test-Path $luaTgz) -and ((Get-Item $luaTgz).Length -gt 100000)) {
+                        $downloadedLua = $true
+                        break
+                    }
+                } catch {}
+            }
         }
         if (-not $downloadedLua) {
             throw "Failed to download lua-5.1.5.tar.gz"
@@ -1969,8 +2124,16 @@ LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1, const char *msg, 
         $loslib = $loslib.Replace("err = (lua_tmpnam(buff, err) != 0);", "strcpy(buff, `"lua_uwp_tmp`"); err = 0;")
         [System.IO.File]::WriteAllText($loslibPath, $loslib, [System.Text.UTF8Encoding]::new($false))
 
-        # Add luajit_uwp_compat.c implementing bit.*, jit.*, and luaL_* helpers
+        # Add luajit_uwp_compat.c implementing bit.*, jit.*, luaL_* helpers, and Direct-USB lua_uwp_fopen
         $compatC = @'
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <fileapifromapp.h>
+#include <io.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -1979,6 +2142,86 @@ LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1, const char *msg, 
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+
+FILE *lua_uwp_fopen(const char *filename, const char *mode) {
+    FILE *fp = NULL;
+    wchar_t wmode[16];
+    wchar_t stackPath[520];
+    wchar_t *wpath = stackPath;
+    int wlen = 0, mlen = 0, i = 0;
+    DWORD access = GENERIC_READ, disp = OPEN_EXISTING;
+    int osfFlags = _O_RDONLY;
+    int hasW = 0, hasA = 0, hasPlus = 0, hasB = 0;
+    CREATEFILE2_EXTENDED_PARAMETERS ext;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    int fd = -1;
+
+    if (!filename || !*filename || !mode || !*mode) return NULL;
+    fp = fopen(filename, mode);
+    if (fp != NULL) return fp;
+
+    mlen = MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16);
+    if (mlen <= 0) return NULL;
+    wlen = MultiByteToWideChar(CP_UTF8, 0, filename, -1, NULL, 0);
+    if (wlen <= 0) return NULL;
+    if (wlen > 512) {
+        wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+        if (!wpath) return NULL;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, filename, -1, wpath, wlen);
+    for (i = 0; wpath[i] != 0; ++i) {
+        if (wpath[i] == L'/') wpath[i] = L'\\';
+    }
+    fp = _wfopen(wpath, wmode);
+    if (fp != NULL) {
+        if (wpath != stackPath) free(wpath);
+        return fp;
+    }
+
+    for (i = 0; wmode[i] != 0; ++i) {
+        if (wmode[i] == L'w') hasW = 1;
+        else if (wmode[i] == L'a') hasA = 1;
+        else if (wmode[i] == L'+') hasPlus = 1;
+        else if (wmode[i] == L'b') hasB = 1;
+    }
+    if (hasW) {
+        access = hasPlus ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_WRITE;
+        disp = CREATE_ALWAYS;
+        osfFlags = hasPlus ? _O_RDWR : _O_WRONLY;
+    } else if (hasA) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_ALWAYS;
+        osfFlags = (hasPlus ? _O_RDWR : _O_WRONLY) | _O_APPEND;
+    } else if (hasPlus) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_EXISTING;
+        osfFlags = _O_RDWR;
+    }
+    osfFlags |= (hasB ? _O_BINARY : _O_TEXT);
+
+    memset(&ext, 0, sizeof(ext));
+    ext.dwSize = sizeof(ext);
+    ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+    hFile = CreateFile2FromAppW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+    if (wpath != stackPath) free(wpath);
+    if (hFile == INVALID_HANDLE_VALUE) return NULL;
+
+    fd = _open_osfhandle((intptr_t)hFile, osfFlags);
+    if (fd == -1) { CloseHandle(hFile); return NULL; }
+    fp = _wfdopen(fd, wmode);
+    if (!fp) { _close(fd); return NULL; }
+    if (!hasW && !hasA && !hasPlus) {
+        setvbuf(fp, NULL, _IOFBF, 65536);
+    }
+    return fp;
+}
+
+FILE *lua_uwp_freopen(const char *filename, const char *mode, FILE *oldfp) {
+    FILE *fp = freopen(filename, mode, oldfp);
+    if (fp != NULL) return fp;
+    return lua_uwp_fopen(filename, mode);
+}
 
 static int32_t uwp_tobit32(lua_State *L, int idx) {
     lua_Number n = luaL_checknumber(L, idx);
@@ -2142,6 +2385,24 @@ LUALIB_API void luaL_traceback(lua_State *L, lua_State *L1, const char *msg, int
         # Fix accidental 3-arg lua_pushliteral(L, "exec", 4) -> lua_pushliteral(L, "exit")
         $compatC = $compatC.Replace('lua_pushliteral(L, "exec", 4);', 'lua_pushliteral(L, "exit");')
         [System.IO.File]::WriteAllText((Join-Path $luaSrc "luajit_uwp_compat.c"), $compatC, [System.Text.UTF8Encoding]::new($false))
+
+        # Route fopen/freopen in lauxlib.c and liolib.c through lua_uwp_fopen / lua_uwp_freopen for Direct-USB Lua scripts
+        $uwpFopenDecl = @'
+extern FILE *lua_uwp_fopen(const char *filename, const char *mode);
+extern FILE *lua_uwp_freopen(const char *filename, const char *mode, FILE *oldfp);
+#define fopen(f, m) lua_uwp_fopen((f), (m))
+#define freopen(f, m, s) lua_uwp_freopen((f), (m), (s))
+'@
+        foreach ($ioFile in @("lauxlib.c", "liolib.c")) {
+            $ioPath = Join-Path $luaSrc $ioFile
+            if (Test-Path $ioPath) {
+                $ioText = [System.IO.File]::ReadAllText($ioPath)
+                if (-not $ioText.Contains("lua_uwp_fopen")) {
+                    $ioText = $ioText.Replace('#include "lauxlib.h"', "#include `"lauxlib.h`"`r`n$uwpFopenDecl")
+                    [System.IO.File]::WriteAllText($ioPath, $ioText, [System.Text.UTF8Encoding]::new($false))
+                }
+            }
+        }
 
         # Register bit and jit libraries in linit.c
         $linitPath = Join-Path $luaSrc "linit.c"

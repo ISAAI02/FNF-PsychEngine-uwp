@@ -326,16 +326,6 @@ class Paths
 
 			if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
 				return true;
-			#if winrt
-			if (tryOnDemandUsbAsset(modKey))
-			{
-				for (mod in Mods.getGlobalMods())
-					if (fastExists(mods('$mod/$modKey')))
-						return true;
-				if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
-					return true;
-			}
-			#end
 			#if (linux || android)
 			else if (findFile(modKey) != null)
 				return true;
@@ -532,52 +522,8 @@ class Paths
 		if (fallbackModPath != null && FileSystem.exists(fallbackModPath))
 			return fallbackModPath;
 		#end
-		#if winrt
-		if (tryOnDemandUsbAsset(key))
-		{
-			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-			{
-				var retryCur:String = mods(Mods.currentModDirectory + '/' + key);
-				if (fastExists(retryCur))
-					return retryCur;
-			}
-			for (mod in Mods.getGlobalMods())
-			{
-				var retryGlob:String = mods(mod + '/' + key);
-				if (fastExists(retryGlob))
-					return retryGlob;
-			}
-			var retryRoot:String = mods(key);
-			if (fastExists(retryRoot))
-				return retryRoot;
-		}
-		#end
 		return (#if (android || winrt) StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key);
 	}
-
-	#if winrt
-	private static function tryOnDemandUsbAsset(relKey:String):Bool
-	{
-		if (!_modRamReady || relKey == null || relKey.length < 7)
-			return false;
-		var norm:String = relKey.replace('\\', '/');
-		while (norm.startsWith('/')) norm = norm.substr(1);
-		var low:String = norm.toLowerCase();
-		if (low.startsWith('images/'))
-		{
-			if (low.startsWith('images/icons/') ||
-				low.startsWith('images/storymenu/') ||
-				low.startsWith('images/menudifficulties/') ||
-				low.startsWith('images/menucharacters/') ||
-				low.startsWith('images/menubackgrounds/'))
-				return false;
-			return StorageUtil.trySyncModRelativeFileOnDemand(norm);
-		}
-		if (low.startsWith('sounds/') || low.startsWith('music/') || low.startsWith('videos/') || low.startsWith('songs/'))
-			return StorageUtil.trySyncModRelativeFileOnDemand(norm);
-		return false;
-	}
-	#end
 
 	#if (linux || android)
 	static function findFile(key:String):String {
@@ -642,18 +588,133 @@ class Paths
 	private static var _dirNodeCache:Map<String, Map<String, String>> = new Map();
 	private static var _assetsDirMap:Map<String, Array<String>> = null;
 	private static var _modRamReady:Bool = false;
+	private static var _modRootActual:String = '';
 	private static var _modRootLower:String = '';
 	private static var _modFilesLower:Map<String, Bool> = new Map();
+	private static var _modKnownDirsLower:Map<String, Bool> = new Map();
+	private static var _indexedModDirsLower:Map<String, Bool> = new Map();
 	private static var _modDirsLower:Map<String, Array<String>> = new Map();
+	private static var _modDirChildSeen:Map<String, Map<String, Bool>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
+
+	private static function addModChildLeafLocked(parentLower:String, leaf:String):Void
+	{
+		var arr:Array<String> = _modDirsLower.get(parentLower);
+		if (arr == null)
+		{
+			arr = [];
+			_modDirsLower.set(parentLower, arr);
+		}
+		var seen:Map<String, Bool> = _modDirChildSeen.get(parentLower);
+		if (seen == null)
+		{
+			seen = new Map();
+			_modDirChildSeen.set(parentLower, seen);
+		}
+		var leafLower:String = leaf.toLowerCase();
+		if (!seen.exists(leafLower))
+		{
+			seen.set(leafLower, true);
+			arr.push(leaf);
+		}
+	}
+
+	#if (winrt && MODS_ALLOWED)
+	private static function indexSingleModDirFromAppLocked(dirActual:String, dirLower:String):Void
+	{
+		if (_indexedModDirsLower.exists(dirLower))
+			return;
+		if (!_modDirsLower.exists(dirLower))
+			_modDirsLower.set(dirLower, []);
+		var raw:String = StorageUtil.listDirEntriesFromApp(dirActual);
+		if (raw != null && raw.length > 0)
+		{
+			for (entryLine in raw.split('\n'))
+			{
+				if (entryLine == null || entryLine.length < 3) continue;
+				var isDir:Bool = (entryLine.charCodeAt(0) == 'D'.code);
+				var leaf:String = entryLine.substr(2);
+				if (leaf.length == 0) continue;
+				addModChildLeafLocked(dirLower, leaf);
+				var childLower:String = dirLower + '/' + leaf.toLowerCase();
+				if (isDir)
+				{
+					_modKnownDirsLower.set(childLower, true);
+					if (!_modDirsLower.exists(childLower))
+						_modDirsLower.set(childLower, []);
+				}
+				else
+				{
+					_modFilesLower.set(childLower, true);
+				}
+			}
+		}
+		_indexedModDirsLower.set(dirLower, true);
+	}
+
+	private static function ensureModPathIndexedLocked(norm:String, lower:String, includeSelfAsDir:Bool):Void
+	{
+		if (!StorageUtil.isDirectUsbMode() || _modRootLower.length == 0)
+			return;
+		if (lower == _modRootLower)
+		{
+			if (_modKnownDirsLower.exists(_modRootLower) && !_indexedModDirsLower.exists(_modRootLower))
+				indexSingleModDirFromAppLocked(_modRootActual, _modRootLower);
+			return;
+		}
+		if (!lower.startsWith(_modRootLower + '/'))
+			return;
+
+		if (!includeSelfAsDir)
+		{
+			if (_modFilesLower.exists(lower) || _modKnownDirsLower.exists(lower))
+				return;
+			var lastSlash:Int = lower.lastIndexOf('/');
+			if (lastSlash > 0)
+			{
+				var immediateParent:String = lower.substr(0, lastSlash);
+				if (_indexedModDirsLower.exists(immediateParent))
+					return;
+			}
+		}
+		else if (_indexedModDirsLower.exists(lower))
+		{
+			return;
+		}
+
+		if (!_indexedModDirsLower.exists(_modRootLower))
+			indexSingleModDirFromAppLocked(_modRootActual, _modRootLower);
+
+		var relNorm:String = norm.substr(_modRootLower.length + 1);
+		var parts:Array<String> = relNorm.split('/');
+		var limit:Int = includeSelfAsDir ? parts.length : (parts.length - 1);
+		var curActual:String = _modRootActual;
+		var curLower:String = _modRootLower;
+		for (i in 0...limit)
+		{
+			var seg:String = parts[i];
+			if (seg.length == 0) continue;
+			curActual = curActual + '/' + seg;
+			curLower = curLower + '/' + seg.toLowerCase();
+			if (!_modKnownDirsLower.exists(curLower))
+				return;
+			if (!_indexedModDirsLower.exists(curLower))
+				indexSingleModDirFromAppLocked(curActual, curLower);
+		}
+	}
+	#end
 
 	public static function resetModRamCache():Void
 	{
 		#if (sys && MODS_ALLOWED)
 		#if (sys && target.threaded) _cacheMutex.acquire(); #end
 		_modFilesLower.clear();
+		_modKnownDirsLower.clear();
+		_indexedModDirsLower.clear();
 		_modDirsLower.clear();
+		_modDirChildSeen.clear();
 		_modTextCache.clear();
+		_modRootActual = '';
 		_modRootLower = '';
 		_modRamReady = false;
 		#if (sys && target.threaded) _cacheMutex.release(); #end
@@ -671,9 +732,12 @@ class Paths
 		#if (sys && target.threaded) _cacheMutex.acquire(); #end
 		if (peekedRoot != null && peekedRoot.length > 0 && !peekedRoot.toLowerCase().startsWith('z:/xbox_usb_not_connected'))
 		{
-			var candidateRoot:String = haxe.io.Path.removeTrailingSlashes((peekedRoot + 'mods').replace('\\', '/')).toLowerCase();
-			if (candidateRoot.length > 0)
-				_modRootLower = candidateRoot;
+			var candidateActual:String = haxe.io.Path.removeTrailingSlashes((peekedRoot + 'mods').replace('\\', '/'));
+			if (candidateActual.length > 0)
+			{
+				_modRootActual = candidateActual;
+				_modRootLower = candidateActual.toLowerCase();
+			}
 		}
 
 		if (batch != null && batch.length > 0)
@@ -681,13 +745,24 @@ class Paths
 			for (line in batch.split('\n'))
 			{
 				if (line == null || line.length < 3) continue;
-				var isDir:Bool = (line.charCodeAt(0) == 'D'.code);
+				var kind:Int = line.charCodeAt(0);
 				var clean:String = haxe.io.Path.removeTrailingSlashes(line.substr(2).replace('\\', '/'));
 				if (clean.length == 0) continue;
 				var lower:String = clean.toLowerCase();
 
+				if (kind == 'I'.code)
+				{
+					_modKnownDirsLower.set(lower, true);
+					_indexedModDirsLower.set(lower, true);
+					if (!_modDirsLower.exists(lower))
+						_modDirsLower.set(lower, []);
+					continue;
+				}
+
+				var isDir:Bool = (kind == 'D'.code);
 				if (isDir)
 				{
+					_modKnownDirsLower.set(lower, true);
 					if (!_modDirsLower.exists(lower))
 						_modDirsLower.set(lower, []);
 				}
@@ -705,16 +780,7 @@ class Paths
 					{
 						var leaf:String = clean.substr(slashIdx + 1);
 						if (leaf.length > 0)
-						{
-							var arr:Array<String> = _modDirsLower.get(parentLower);
-							if (arr == null)
-							{
-								arr = [];
-								_modDirsLower.set(parentLower, arr);
-							}
-							if (!arr.contains(leaf))
-								arr.push(leaf);
-						}
+							addModChildLeafLocked(parentLower, leaf);
 					}
 				}
 			}
@@ -729,6 +795,7 @@ class Paths
 		drainPendingModRamEntries();
 		#if (sys && target.threaded) _cacheMutex.acquire(); #end
 		var rootNorm:String = haxe.io.Path.removeTrailingSlashes(mods().replace('\\', '/'));
+		_modRootActual = rootNorm;
 		_modRootLower = rootNorm.toLowerCase();
 		_modRamReady = true;
 		#if (sys && target.threaded) _cacheMutex.release(); #end
@@ -811,7 +878,15 @@ class Paths
 		{
 			var lower:String = norm.toLowerCase();
 			if (lower == _modRootLower || lower.startsWith(_modRootLower + '/'))
-				return _modFilesLower.exists(lower) || _modDirsLower.exists(lower);
+			{
+				#if (sys && target.threaded) _cacheMutex.acquire(); #end
+				#if MODS_ALLOWED
+				ensureModPathIndexedLocked(norm, lower, false);
+				#end
+				var hit:Bool = _modFilesLower.exists(lower) || _modKnownDirsLower.exists(lower);
+				#if (sys && target.threaded) _cacheMutex.release(); #end
+				return hit;
+			}
 		}
 		#end
 		return FileSystem.exists(path);
@@ -846,7 +921,15 @@ class Paths
 		{
 			var lower:String = norm.toLowerCase();
 			if (lower == _modRootLower || lower.startsWith(_modRootLower + '/'))
-				return _modDirsLower.exists(lower);
+			{
+				#if (sys && target.threaded) _cacheMutex.acquire(); #end
+				#if MODS_ALLOWED
+				ensureModPathIndexedLocked(norm, lower, false);
+				#end
+				var isDirHit:Bool = _modKnownDirsLower.exists(lower);
+				#if (sys && target.threaded) _cacheMutex.release(); #end
+				return isDirHit;
+			}
 		}
 		#end
 		return FileSystem.exists(path) && FileSystem.isDirectory(path);
@@ -975,13 +1058,15 @@ class Paths
 		var lowerModDir:String = normModDir.toLowerCase();
 		if (_modRamReady && (lowerModDir == _modRootLower || lowerModDir.startsWith(_modRootLower + '/')))
 		{
+			#if (sys && target.threaded) _cacheMutex.acquire(); #end
+			ensureModPathIndexedLocked(normModDir, lowerModDir, true);
 			var cachedModEntries:Array<String> = _modDirsLower.get(lowerModDir);
 			if (cachedModEntries != null)
 			{
 				for (entry in cachedModEntries)
-					if (!dirs.contains(entry))
-						dirs.push(entry);
+					dirs.push(entry);
 			}
+			#if (sys && target.threaded) _cacheMutex.release(); #end
 			return dirs;
 		}
 		#end

@@ -8,6 +8,7 @@ import haxe.io.BytesData;
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <fileapifromapp.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
@@ -578,29 +579,52 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 			} catch (...) {}
 
 			if (mediaSrc == nullptr) {
+				std::vector<uint8_t> buf;
 				FILE* fp = _wfopen(winPath.c_str(), L"rb");
 				if (fp) {
 					_fseeki64(fp, 0, SEEK_END);
 					int64_t sz = _ftelli64(fp);
 					_fseeki64(fp, 0, SEEK_SET);
 					if (sz > 0 && sz <= 512LL * 1024LL * 1024LL) {
-						std::vector<uint8_t> buf((size_t)sz);
+						buf.resize((size_t)sz);
 						size_t rd = fread(buf.data(), 1, (size_t)sz, fp);
-						fclose(fp);
-						fp = nullptr;
-						if (rd > 0) {
-							try {
-								auto memStream = ref new Windows::Storage::Streams::InMemoryRandomAccessStream();
-								auto writer = ref new Windows::Storage::Streams::DataWriter(memStream);
-								writer->WriteBytes(Platform::ArrayReference<uint8_t>(buf.data(), (unsigned int)rd));
-								WaitAsyncWorker(writer->StoreAsync());
-								writer->DetachStream();
-								memStream->Seek(0);
-								mediaSrc = Windows::Media::Core::MediaSource::CreateFromStream(memStream, GuessMimeType(winPath));
-							} catch (...) {}
-						}
+						buf.resize(rd);
 					}
-					if (fp) fclose(fp);
+					fclose(fp);
+					fp = nullptr;
+				} else {
+					CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+					ext.dwSize = sizeof(ext);
+					ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+					ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+					HANDLE hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, &ext);
+					if (hFile != INVALID_HANDLE_VALUE) {
+						LARGE_INTEGER li = {};
+						if (GetFileSizeEx(hFile, &li) && li.QuadPart > 0 && li.QuadPart <= 512LL * 1024LL * 1024LL) {
+							buf.resize((size_t)li.QuadPart);
+							size_t totalRead = 0;
+							while (totalRead < buf.size()) {
+								DWORD chunk = (buf.size() - totalRead > 1048576U) ? 1048576U : (DWORD)(buf.size() - totalRead);
+								DWORD got = 0;
+								if (!ReadFile(hFile, buf.data() + totalRead, chunk, &got, nullptr) || got == 0) break;
+								totalRead += (size_t)got;
+							}
+							buf.resize(totalRead);
+						}
+						CloseHandle(hFile);
+					}
+				}
+
+				if (!buf.empty()) {
+					try {
+						auto memStream = ref new Windows::Storage::Streams::InMemoryRandomAccessStream();
+						auto writer = ref new Windows::Storage::Streams::DataWriter(memStream);
+						writer->WriteBytes(Platform::ArrayReference<uint8_t>(buf.data(), (unsigned int)buf.size()));
+						WaitAsyncWorker(writer->StoreAsync());
+						writer->DetachStream();
+						memStream->Seek(0);
+						mediaSrc = Windows::Media::Core::MediaSource::CreateFromStream(memStream, GuessMimeType(winPath));
+					} catch (...) {}
 				}
 			}
 		}

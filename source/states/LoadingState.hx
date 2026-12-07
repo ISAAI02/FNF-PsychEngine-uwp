@@ -493,12 +493,17 @@ class LoadingState extends MusicBeatState
 
 	static var initialThreadCompleted:Bool = true;
 	static var dontPreloadDefaultVoices:Bool = false;
+	static var charPrepMutex:Mutex = null;
 	static function _startPool()
 	{
 		if (threadPool != null) return;
 		#if MULTITHREADED_LOADING
+		#if winrt
+		var threadCount:Int = Std.int(Math.min(6, Math.max(2, CoolUtil.getCPUThreadsCount() - 2)));
+		#else
 		// Due to the Main thread and Discord thread, we decrease it by 2.
 		var threadCount:Int = Std.int(Math.max(1, CoolUtil.getCPUThreadsCount() - #if DISCORD_ALLOWED 2 #else 1 #end));
+		#end
 		#else
 		var threadCount:Int = 1;
 		#end
@@ -597,6 +602,7 @@ class LoadingState extends MusicBeatState
 
 		initialThreadCompleted = false;
 		var prepMutex:Mutex = new Mutex();
+		charPrepMutex = prepMutex;
 		var threadsCompleted:Int = 0;
 		var threadsMax:Int = 0;
 		function completedThread()
@@ -711,6 +717,34 @@ class LoadingState extends MusicBeatState
 				prepare(imgs, snds, mscs);
 			}
 
+			// Preload HUD, countdown, rating & combo popups, and miss/hit SFX during LoadingState
+			// so song start and the very first note hit have 0ms decode/lookup overhead!
+			var isPixelUI:Bool = (stageData != null && stageData.isPixelStage);
+			var hudImgs:Array<String> = ['healthBar', 'timeBar'];
+			var hudSnds:Array<String> = ['missnote1', 'missnote2', 'missnote3'];
+			if (ClientPrefs.data != null && ClientPrefs.data.hitsoundVolume > 0)
+				hudSnds.push('hitsound');
+
+			if (isPixelUI)
+			{
+				for (pImg in ['ready', 'set', 'date', 'sick', 'good', 'bad', 'shit', 'combo'])
+					hudImgs.push('pixelUI/$pImg-pixel');
+				for (n in 0...10)
+					hudImgs.push('pixelUI/num$n-pixel');
+				for (pSnd in ['intro3-pixel', 'intro2-pixel', 'intro1-pixel', 'introGo-pixel'])
+					hudSnds.push(pSnd);
+			}
+			else
+			{
+				for (nImg in ['ready', 'set', 'go', 'sick', 'good', 'bad', 'shit', 'combo'])
+					hudImgs.push(nImg);
+				for (n in 0...10)
+					hudImgs.push('num$n');
+				for (nSnd in ['intro3', 'intro2', 'intro1', 'introGo'])
+					hudSnds.push(nSnd);
+			}
+			prepare(hudImgs, hudSnds, null);
+
 			var pauseSong:String = Paths.formatToSongPath(ClientPrefs.data.pauseMusic);
 			if (pauseSong != null && pauseSong.length > 0 && pauseSong != 'none' && !musicToPrepare.contains(pauseSong))
 				musicToPrepare.push(pauseSong);
@@ -737,7 +771,7 @@ class LoadingState extends MusicBeatState
 			}
 
 			var loadP2:Bool = (player2 != player1);
-			var loadGF:Bool = (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1);
+			var loadGF:Bool = ((stageData == null || !stageData.hide_girlfriend) && gfVersion != player2 && gfVersion != player1);
 			if (loadP2) threadsMax++;
 			if (loadGF) threadsMax++;
 
@@ -867,9 +901,9 @@ class LoadingState extends MusicBeatState
 			catch(e:Dynamic) {
 				trace('ERROR! fail on preloading $traceData: $e');
 			}
-			// mutex.acquire();
+			mutex.acquire();
 			loaded++;
-			// mutex.release();
+			mutex.release();
 		});
 	}
 
@@ -879,7 +913,7 @@ class LoadingState extends MusicBeatState
 		{
 			var path:String = Paths.getPath('characters/$char.json', TEXT);
 			#if MODS_ALLOWED
-			var rawChar:String = FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path);
+			var rawChar:String = Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path);
 			var character:Dynamic = Json.parse(rawChar);
 			#else
 			var character:Dynamic = Json.parse(Assets.getText(path));
@@ -890,16 +924,17 @@ class LoadingState extends MusicBeatState
 			img = img.trim();
 			#if flxanimate
 			var animToFind:String = Paths.getPath('images/$img/Animation.json', TEXT);
-			if (#if MODS_ALLOWED FileSystem.exists(animToFind) || #end Assets.exists(animToFind))
+			if (#if MODS_ALLOWED Paths.fastModOrDiskExists(animToFind) || #end Assets.exists(animToFind))
 				isAnimateAtlas = true;
 			#end
 
+			var foundImgs:Array<String> = [];
 			if(!isAnimateAtlas)
 			{
 				var split:Array<String> = img.split(',');
 				for (file in split)
 				{
-					imagesToPrepare.push(file.trim());
+					foundImgs.push(file.trim());
 				}
 			}
 			#if flxanimate
@@ -913,18 +948,26 @@ class LoadingState extends MusicBeatState
 					if(Paths.fileExists('images/$img/spritemap$st.png', IMAGE))
 					{
 						//trace('found Sprite PNG');
-						imagesToPrepare.push('$img/spritemap$st');
+						foundImgs.push('$img/spritemap$st');
 						break;
 					}
 				}
 			}
 			#end
-	
+
+			var customVocal:String = null;
 			if (prefixVocals != null && character.vocals_file != null && character.vocals_file.length > 0)
 			{
-				songsToPrepare.push(prefixVocals + "-" + character.vocals_file);
+				customVocal = prefixVocals + "-" + character.vocals_file;
 				if(char == PlayState.SONG.player1) dontPreloadDefaultVoices = true;
 			}
+
+			if (charPrepMutex != null) charPrepMutex.acquire();
+			for (fi in foundImgs)
+				imagesToPrepare.push(fi);
+			if (customVocal != null)
+				songsToPrepare.push(customVocal);
+			if (charPrepMutex != null) charPrepMutex.release();
 		}
 		catch(e:haxe.Exception)
 		{
@@ -937,10 +980,14 @@ class LoadingState extends MusicBeatState
 	{
 		var file:String = Paths.getPath(Language.getFileTranslation(key) + '.${Paths.SOUND_EXT}', SOUND, path, modsAllowed);
 
+		mutex.acquire();
+		var alreadyCached:Bool = Paths.currentTrackedSounds.exists(file);
+		mutex.release();
+
 		//trace('precaching sound: $file');
-		if(!Paths.currentTrackedSounds.exists(file))
+		if(!alreadyCached)
 		{
-			var hasSysFile:Bool = #if sys FileSystem.exists(file) #else false #end;
+			var hasSysFile:Bool = #if sys Paths.fastModOrDiskExists(file) #else false #end;
 			if (hasSysFile || OpenFlAssets.exists(file, SOUND))
 			{
 				var sound:Sound = #if sys hasSysFile ? Sound.fromFile(file) : OpenFlAssets.getSound(file, false) #else OpenFlAssets.getSound(file, false) #end;
@@ -959,10 +1006,13 @@ class LoadingState extends MusicBeatState
 		Paths.localTrackedAssets.push(file);
 		mutex.release();
 
-		return Paths.currentTrackedSounds.get(file);
+		mutex.acquire();
+		var tracked:Sound = Paths.currentTrackedSounds.get(file);
+		mutex.release();
+		return tracked;
 	}
 
-	// thread safe sound loader
+	// thread safe graphic loader
 	static function preloadGraphic(key:String):Null<BitmapData>
 	{
 		try {
@@ -970,10 +1020,14 @@ class LoadingState extends MusicBeatState
 			#if TRANSLATIONS_ALLOWED requestKey = Language.getFileTranslation(requestKey); #end
 			if(requestKey.lastIndexOf('.') < 0) requestKey += '.png';
 
-			if (!Paths.currentTrackedAssets.exists(requestKey))
+			mutex.acquire();
+			var existingGraphic:FlxGraphic = Paths.currentTrackedAssets.get(requestKey);
+			mutex.release();
+
+			if (existingGraphic == null)
 			{
 				var file:String = Paths.getPath(requestKey, IMAGE);
-				var hasSysFile:Bool = #if sys FileSystem.exists(file) #else false #end;
+				var hasSysFile:Bool = #if sys Paths.fastModOrDiskExists(file) #else false #end;
 				if (hasSysFile || OpenFlAssets.exists(file, IMAGE))
 				{
 					#if sys
@@ -990,8 +1044,10 @@ class LoadingState extends MusicBeatState
 				}
 				else trace('no such image $key exists');
 			}
-
-			return Paths.currentTrackedAssets.get(requestKey).bitmap;
+			else
+			{
+				return existingGraphic.bitmap;
+			}
 		}
 		catch(e:haxe.Exception)
 		{

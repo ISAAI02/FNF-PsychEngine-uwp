@@ -184,10 +184,20 @@ class Main extends Sprite
 		#elseif winrt
 		FlxG.autoPause = false;
 		FlxG.mouse.visible = false;
+		HapticUtil.init();
+		FlxG.signals.preStateSwitch.add(function()
+		{
+			HapticUtil.stop(false);
+		});
 		if (Application.current != null && Application.current.window != null)
 		{
+			Application.current.window.onFocusOut.add(function()
+			{
+				HapticUtil.stop(false);
+			});
 			Application.current.window.onClose.add(function()
 			{
+				HapticUtil.stop(true);
 				StorageUtil.clearUSBModsCacheOnExit();
 			});
 		}

@@ -29,7 +29,7 @@
 	<define name="FEATURE_HAPTICS" if="mobile" />
 	<define name="IRIS_DEBUG" if="HSCRIPT_ALLOWED" />
 
-	<define name="MULTITHREADED_LOADING" if="cpp" unless="winrt" />
+	<define name="MULTITHREADED_LOADING" if="cpp" />
 	<define name="SHOW_LOADING_SCREEN" />
 	<define name="PSYCH_WATERMARKS" /> <!-- DELETE THIS TO REMOVE THE PSYCH LOGO FROM LOADING SCREEN -->
 

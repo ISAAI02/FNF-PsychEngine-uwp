@@ -32,6 +32,7 @@ class PauseSubState extends MusicBeatSubstate
 
 	override function create()
 	{
+		HapticUtil.stop();
 		if(Difficulty.list.length < 2) menuItemsOG.remove('Change Difficulty'); //No need to change difficulty if there is only one!
 		if(PlayState.chartingMode)
 		{

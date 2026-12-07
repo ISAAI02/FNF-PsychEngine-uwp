@@ -18,7 +18,7 @@ import states.TitleState;
 	public var hitboxType:String = "Gradient";
 	public var popUpRating:Bool = true;
 	public var vsync:Bool = false;
-	public var gameOverVibration:Bool = false;
+	public var gameOverVibration:Bool = #if winrt true #else false #end;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 1.0;
 	public var bluetoothAutoOffset:Bool = true;
