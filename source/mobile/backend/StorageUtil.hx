@@ -1630,7 +1630,7 @@ static void StreamBrokerSongAudioOnly(
 // ============================================================================
 
 struct LocalIndexItem {
-	char kind; // 'D', 'F', or 'I'
+	char kind; // 68=D, 70=F, 73=I
 	std::wstring normSlash;
 };
 
@@ -1641,7 +1641,7 @@ static void CollectDirOneLevelLocal(
 {
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring normDir = NormalizeSlashWide(dirWin32);
-	outItems.push_back({ (char)68, normDir }); // 'D'
+	outItems.push_back({ (char)68, normDir }); // D
 
 	std::wstring pattern = dirWin32 + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
@@ -1652,7 +1652,7 @@ static void CollectDirOneLevelLocal(
 			std::wstring childWin = dirWin32 + sep + fd.cFileName;
 			std::wstring childNorm = NormalizeSlashWide(childWin);
 			const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-			outItems.push_back({ isDir ? (char)68 : (char)70, childNorm }); // 'D' or 'F'
+			outItems.push_back({ isDir ? (char)68 : (char)70, childNorm }); // D or F
 			if (isDir && outChildDirsWin32 != nullptr) {
 				outChildDirsWin32->push_back(childWin);
 			}
@@ -1660,7 +1660,7 @@ static void CollectDirOneLevelLocal(
 		FindClose(h);
 	}
 
-	outItems.push_back({ (char)73, normDir }); // 'I' = immediate children completely listed!
+	outItems.push_back({ (char)73, normDir }); // I = immediate children completely listed!
 }
 
 static void FlushLocalIndexBatch(const std::vector<LocalIndexItem>& items)
