@@ -18,7 +18,7 @@ class SongAssetResolver
 		var out:Array<String> = [];
 		var seen:Map<String, Bool> = new Map();
 
-		inline function addTarget(kind:String, rawRel:String):Void
+		function addTarget(kind:String, rawRel:String):Void
 		{
 			if (rawRel == null) return;
 			var clean:String = rawRel.trim().replace('\\', '/');
@@ -36,7 +36,7 @@ class SongAssetResolver
 			}
 		}
 
-		inline function stripKnownExt(p:String, exts:Array<String>):String
+		function stripKnownExt(p:String, exts:Array<String>):String
 		{
 			var lower:String = p.toLowerCase();
 			for (ext in exts)
@@ -47,7 +47,7 @@ class SongAssetResolver
 			return p;
 		}
 
-		inline function addImageKey(imgKey:String):Void
+		function addImageKey(imgKey:String):Void
 		{
 			if (imgKey == null) return;
 			for (part in imgKey.split(','))
@@ -72,7 +72,7 @@ class SongAssetResolver
 			}
 		}
 
-		inline function addSoundKey(sndKey:String):Void
+		function addSoundKey(sndKey:String):Void
 		{
 			if (sndKey == null) return;
 			var k:String = sndKey.trim().replace('\\', '/');
@@ -84,7 +84,7 @@ class SongAssetResolver
 				addTarget('S', 'sounds/' + k);
 		}
 
-		inline function addMusicKey(musKey:String):Void
+		function addMusicKey(musKey:String):Void
 		{
 			if (musKey == null) return;
 			var k:String = musKey.trim().replace('\\', '/');
@@ -96,7 +96,7 @@ class SongAssetResolver
 				addTarget('S', 'music/' + k);
 		}
 
-		inline function addVideoKey(vidKey:String):Void
+		function addVideoKey(vidKey:String):Void
 		{
 			if (vidKey == null) return;
 			var k:String = vidKey.trim().replace('\\', '/');
@@ -115,7 +115,7 @@ class SongAssetResolver
 				addTarget('S', 'videos/' + k);
 		}
 
-		inline function addAmbiguousCandidate(raw:String):Void
+		function addAmbiguousCandidate(raw:String):Void
 		{
 			if (raw == null) return;
 			var s:String = raw.trim().replace('\\', '/');
@@ -206,28 +206,28 @@ class SongAssetResolver
 		var eventsUsed:Array<String> = [];
 		var noteTypesUsed:Array<String> = [];
 
-		inline function addCharName(c:String):Void
+		function addCharName(c:String):Void
 		{
 			if (c == null) return;
 			var ct:String = c.trim();
 			if (ct.length > 0 && !charsToInspect.contains(ct))
 				charsToInspect.push(ct);
 		}
-		inline function addStageName(st:String):Void
+		function addStageName(st:String):Void
 		{
 			if (st == null) return;
 			var stt:String = st.trim();
 			if (stt.length > 0 && !stagesToInspect.contains(stt))
 				stagesToInspect.push(stt);
 		}
-		inline function addEventName(ev:String):Void
+		function addEventName(ev:String):Void
 		{
 			if (ev == null) return;
 			var evt:String = ev.trim();
 			if (evt.length > 0 && !eventsUsed.contains(evt))
 				eventsUsed.push(evt);
 		}
-		inline function addNoteTypeName(nt:String):Void
+		function addNoteTypeName(nt:String):Void
 		{
 			if (nt == null) return;
 			var ntt:String = nt.trim();
