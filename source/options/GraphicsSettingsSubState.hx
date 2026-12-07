@@ -55,7 +55,7 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 		final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
 		option.minValue = 60;
 		option.maxValue = 240;
-		option.defaultValue = Std.int(FlxMath.bound(refreshRate, option.minValue, option.maxValue));
+		option.defaultValue = #if winrt 60 #else Std.int(FlxMath.bound(refreshRate, option.minValue, option.maxValue)) #end;
 		option.displayFormat = '%v FPS';
 		option.onChange = onChangeFramerate;
 		#end
@@ -83,30 +83,7 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 
 	function onChangeFramerate()
 	{
-		if(ClientPrefs.data.framerate > FlxG.drawFramerate)
-		{
-			if (ClientPrefs.data.fpsRework)
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
-			else
-			{
-				FlxG.updateFramerate = ClientPrefs.data.framerate;
-				FlxG.drawFramerate = ClientPrefs.data.framerate;
-			}
-		}
-		else
-		{
-			if (ClientPrefs.data.fpsRework)
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
-			else
-			{
-				FlxG.drawFramerate = ClientPrefs.data.framerate;
-				FlxG.updateFramerate = ClientPrefs.data.framerate;
-			}
-		}
-		#if winrt
-		if (FlxG.stage != null && FlxG.stage.window != null)
-			FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
-		#end
+		ClientPrefs.applyFramerate();
 	}
 
 	override function changeSelection(change:Int = 0)

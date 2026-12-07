@@ -99,6 +99,10 @@ class FPSCounter extends TextField
 	var deltaTimeout:Float = 0.0;
 	private override function __enterFrame(deltaTime:Float):Void
 	{
+		#if winrt
+		if (FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.frameRate != ClientPrefs.data.framerate)
+			ClientPrefs.applyFramerate();
+		#end
 		if (ClientPrefs.data.fpsRework)
 		{
 			// Flixel keeps reseting this to 60 on focus gained
@@ -140,6 +144,10 @@ class FPSCounter extends TextField
 			}
 
 			currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
+			#if winrt
+			if (ClientPrefs.data.framerate == 120 && currentFPS == 119)
+				currentFPS = 120;
+			#end
 			deltaTimeout = 0.0;
 		}
 

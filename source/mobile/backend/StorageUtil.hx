@@ -33,6 +33,7 @@ package mobile.backend;
 #include <deque>
 #include <set>
 #include <unordered_set>
+#include <unordered_map>
 #include <functional>
 #include <thread>
 #include <atomic>
@@ -66,6 +67,8 @@ static BrokerRefs* g_brokerRefs = nullptr;
 static bool g_hasLooseRootMod = false;
 static std::set<std::wstring> g_fullySyncedMods;
 static std::set<std::wstring> g_syncedSongs;
+static std::set<std::wstring> g_syncedSongAssets;
+static std::unordered_set<std::wstring> g_onDemandProbedLower;
 
 // Live streaming RAM index queue populated simultaneously during USB scanning!
 static std::unordered_set<std::wstring> g_recordedPathsLower;
@@ -213,6 +216,22 @@ static bool IsStage1RootFile(const std::wstring& lowerName)
 		lowerName == L"pack-pixel.png" ||
 		EndsWithLower(lowerName, L".json") ||
 		EndsWithLower(lowerName, L".txt");
+}
+
+static bool IsStage1TextOrScriptFile(const std::wstring& lowerName)
+{
+	return EndsWithLower(lowerName, L".json") ||
+		EndsWithLower(lowerName, L".txt") ||
+		EndsWithLower(lowerName, L".lua") ||
+		EndsWithLower(lowerName, L".hx") ||
+		EndsWithLower(lowerName, L".xml");
+}
+
+static std::wstring StripExtensionLower(const std::wstring& lowerFileName)
+{
+	size_t dot = lowerFileName.find_last_of((wchar_t)46);
+	if (dot == std::wstring::npos || dot == 0) return lowerFileName;
+	return lowerFileName.substr(0, dot);
 }
 
 static bool IsHeavyMediaFile(const std::wstring& lowerName)
@@ -389,6 +408,8 @@ static void ResetUsbSessionTrackingLocked()
 	g_hasLooseRootMod = false;
 	g_fullySyncedMods.clear();
 	g_syncedSongs.clear();
+	g_syncedSongAssets.clear();
+	g_onDemandProbedLower.clear();
 	g_recordedPathsLower.clear();
 	g_pendingRamEntries.clear();
 }
@@ -769,12 +790,10 @@ static void StreamWin32TreeFiltered(
 		std::wstring childDst = dstDir + sep + fd.cFileName;
 
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-			if (!jsonTxtOnly) {
-				StreamWin32TreeFiltered(childSrc, childDst, modLabel, skipHeavyMedia, false, depth + 1, enqueue);
-			}
+			StreamWin32TreeFiltered(childSrc, childDst, modLabel, skipHeavyMedia, jsonTxtOnly, depth + 1, enqueue);
 		} else {
 			std::wstring lower = ToLowerWide(fd.cFileName);
-			if (jsonTxtOnly && !EndsWithLower(lower, L".json") && !EndsWithLower(lower, L".txt")) continue;
+			if (jsonTxtOnly && !IsStage1TextOrScriptFile(lower)) continue;
 			if (skipHeavyMedia && IsHeavyMediaFile(lower)) continue;
 			enqueue(childSrc, childDst, modLabel);
 		}
@@ -810,7 +829,9 @@ static void StreamStage1SubfolderWin32(
 	const std::string& modLabel,
 	const AddWin32JobFn& enqueue)
 {
-	if (subLower == L"weeks" || subLower == L"data") {
+	if (subLower == L"weeks" || subLower == L"data" || subLower == L"scripts" ||
+		subLower == L"custom_events" || subLower == L"custom_notetypes" ||
+		subLower == L"shaders" || subLower == L"fonts") {
 		StreamWin32TreeFiltered(subSrc, subDst, modLabel, true, false, 0, enqueue);
 	} else if (subLower == L"songs") {
 		StreamWin32SongsSkeletonOnly(subSrc, subDst);
@@ -919,10 +940,10 @@ static void StreamBrokerTreeFiltered(
 	RecordBrokerFolder(dstFolder);
 	try {
 		auto filesOp = srcFolder->GetFilesAsync();
-		auto dirsOp = jsonTxtOnly ? nullptr : srcFolder->GetFoldersAsync();
+		auto dirsOp = srcFolder->GetFoldersAsync();
 
 		auto files = WaitOp(filesOp, 30000);
-		auto subDirs = jsonTxtOnly ? nullptr : WaitOp(dirsOp, 30000);
+		auto subDirs = WaitOp(dirsOp, 30000);
 
 		if (files != nullptr) {
 			unsigned int fCount = files->Size;
@@ -930,7 +951,7 @@ static void StreamBrokerTreeFiltered(
 				auto f = files->GetAt(i);
 				if (f == nullptr || f->Name == nullptr) continue;
 				std::wstring lower = ToLowerWide(f->Name->Data());
-				if (jsonTxtOnly && !EndsWithLower(lower, L".json") && !EndsWithLower(lower, L".txt")) continue;
+				if (jsonTxtOnly && !IsStage1TextOrScriptFile(lower)) continue;
 				if (skipHeavyMedia && IsHeavyMediaFile(lower)) continue;
 				enqueue(f, dstFolder, modLabel);
 			}
@@ -945,7 +966,7 @@ static void StreamBrokerTreeFiltered(
 				if (wname && wname[0] == (wchar_t)46) continue;
 				auto dstSub = WaitOp(dstFolder->CreateFolderAsync(sf->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
 				if (dstSub != nullptr) {
-					StreamBrokerTreeFiltered(sf, dstSub, modLabel, skipHeavyMedia, false, depth + 1, enqueue);
+					StreamBrokerTreeFiltered(sf, dstSub, modLabel, skipHeavyMedia, jsonTxtOnly, depth + 1, enqueue);
 				}
 			}
 		}
@@ -989,7 +1010,9 @@ static void StreamStage1SubfolderBroker(
 {
 	if (subSrc == nullptr || parentDst == nullptr) return;
 	if (subLower != L"weeks" && subLower != L"data" && subLower != L"songs" &&
-		subLower != L"stages" && subLower != L"characters" && subLower != L"images") {
+		subLower != L"stages" && subLower != L"characters" && subLower != L"images" &&
+		subLower != L"scripts" && subLower != L"custom_events" && subLower != L"custom_notetypes" &&
+		subLower != L"shaders" && subLower != L"fonts") {
 		return;
 	}
 
@@ -997,7 +1020,9 @@ static void StreamStage1SubfolderBroker(
 	if (subDst == nullptr) return;
 	RecordBrokerFolder(subDst);
 
-	if (subLower == L"weeks" || subLower == L"data") {
+	if (subLower == L"weeks" || subLower == L"data" || subLower == L"scripts" ||
+		subLower == L"custom_events" || subLower == L"custom_notetypes" ||
+		subLower == L"shaders" || subLower == L"fonts") {
 		StreamBrokerTreeFiltered(subSrc, subDst, modLabel, true, false, 0, enqueue);
 	} else if (subLower == L"songs") {
 		StreamBrokerSongsSkeletonOnly(subSrc, subDst);
@@ -1099,45 +1124,197 @@ static void StreamStage1AllModsBroker(
 }
 
 // ============================================================================
-// STAGE 2: Streaming Per-Mod + Per-Song Sync (Psych LoadingState)
+// STAGE 2: Surgical Per-Song Asset Sync (Only Resources Used By Current Song!)
 // ============================================================================
 
-static void StreamWin32ModExcludeSongs(
-	const std::wstring& srcDir,
-	const std::wstring& dstDir,
-	const std::string& modLabel,
-	bool rootLooseOnly,
-	int depth,
-	const AddWin32JobFn& enqueue)
+struct LeafRule {
+	wchar_t kind; // S = exact stem/dir, P = prefix, D = directory tree
+	std::wstring leafLower;
+};
+
+static std::unordered_map<std::wstring, std::vector<LeafRule>> BuildGroupedSongRules(const std::vector<std::wstring>& rawSpecs)
 {
-	if (depth > 20) return;
-	CreateDirectoryW(dstDir.c_str(), nullptr);
-	RecordDiscoveredPath(true, dstDir);
+	std::unordered_map<std::wstring, std::vector<LeafRule>> grouped;
+	std::unordered_set<std::wstring> dedup;
+
+	auto addConcrete = [&](wchar_t kind, const std::wstring& relRaw) {
+		std::wstring rel = NormalizeSlashWide(relRaw);
+		while (!rel.empty() && rel.front() == (wchar_t)47) rel.erase(0, 1);
+		while (!rel.empty() && rel.back() == (wchar_t)47) rel.pop_back();
+		if (rel.empty()) return;
+
+		std::wstring relLower = ToLowerWide(rel);
+		std::wstring dkey = std::wstring(1, kind) + L"|" + relLower;
+		if (!dedup.insert(dkey).second) return;
+
+		size_t slash = relLower.find_last_of((wchar_t)47);
+		if (slash == std::wstring::npos || slash == 0 || slash + 1 >= relLower.size()) return;
+		std::wstring parentLower = relLower.substr(0, slash);
+		std::wstring leafLower = relLower.substr(slash + 1);
+		grouped[parentLower].push_back({ kind, leafLower });
+	};
+
+	for (const auto& spec : rawSpecs) {
+		if (spec.size() < 3 || spec[1] != (wchar_t)124) continue;
+		wchar_t kind = spec[0];
+		std::wstring payload = spec.substr(2);
+		if (kind == L"A"[0]) {
+			addConcrete(L"S"[0], L"images/" + payload);
+			addConcrete(L"S"[0], L"sounds/" + payload);
+			addConcrete(L"S"[0], L"music/" + payload);
+			addConcrete(L"S"[0], L"videos/" + payload);
+		} else if (kind == L"S"[0] || kind == L"P"[0] || kind == L"D"[0]) {
+			addConcrete(kind, payload);
+		}
+	}
+
+	return grouped;
+}
+
+static bool MatchesDirRule(const std::wstring& dirLower, const std::vector<LeafRule>& rules)
+{
+	for (const auto& r : rules) {
+		if (r.kind == L"D"[0] || r.kind == L"S"[0]) {
+			if (dirLower == r.leafLower) return true;
+		} else if (r.kind == L"P"[0]) {
+			if (dirLower.size() >= r.leafLower.size() &&
+				dirLower.compare(0, r.leafLower.size(), r.leafLower) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool MatchesFileRule(const std::wstring& fileLower, const std::wstring& stemLower, const std::vector<LeafRule>& rules)
+{
+	for (const auto& r : rules) {
+		if (r.kind == L"S"[0]) {
+			if (stemLower == r.leafLower || fileLower == r.leafLower) return true;
+		} else if (r.kind == L"P"[0]) {
+			if (stemLower.size() >= r.leafLower.size() &&
+				stemLower.compare(0, r.leafLower.size(), r.leafLower) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool ResolveRelDirPairWin32(
+	const std::wstring& modSrcRoot,
+	const std::wstring& modDstRoot,
+	const std::wstring& relSlashLower,
+	bool rootLooseOnly,
+	std::unordered_map<std::wstring, std::pair<std::wstring, std::wstring>>& dirCache,
+	std::wstring& outSrc,
+	std::wstring& outDst)
+{
+	auto it = dirCache.find(relSlashLower);
+	if (it != dirCache.end()) {
+		outSrc = it->second.first;
+		outDst = it->second.second;
+		return !outSrc.empty();
+	}
 
 	std::wstring sep(1, (wchar_t)92);
-	std::wstring pattern = srcDir + sep + (wchar_t)42;
-	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-	if (h == INVALID_HANDLE_VALUE) return;
+	std::wstring curSrc = modSrcRoot;
+	std::wstring curDst = modDstRoot;
+	std::wstring builtRel;
 
-	do {
-		if (IsDotEntry(fd.cFileName)) continue;
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) continue;
-		std::wstring childSrc = srcDir + sep + fd.cFileName;
-		std::wstring childDst = dstDir + sep + fd.cFileName;
-
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-			if (depth == 0) {
-				std::wstring subLower = ToLowerWide(fd.cFileName);
-				if (subLower == L"songs") continue;
-				if (rootLooseOnly && !IsReservedModSubfolder(subLower)) continue;
+	size_t pos = 0;
+	int depth = 0;
+	while (pos <= relSlashLower.size()) {
+		size_t nextSlash = relSlashLower.find((wchar_t)47, pos);
+		std::wstring seg = (nextSlash == std::wstring::npos) ? relSlashLower.substr(pos) : relSlashLower.substr(pos, nextSlash - pos);
+		if (!seg.empty()) {
+			if (depth == 0 && rootLooseOnly && !IsReservedModSubfolder(seg)) {
+				dirCache[relSlashLower] = { std::wstring(), std::wstring() };
+				return false;
 			}
-			StreamWin32ModExcludeSongs(childSrc, childDst, modLabel, false, depth + 1, enqueue);
-		} else {
-			enqueue(childSrc, childDst, modLabel);
+			builtRel = builtRel.empty() ? seg : (builtRel + L"/" + seg);
+			auto subIt = dirCache.find(builtRel);
+			if (subIt != dirCache.end()) {
+				if (subIt->second.first.empty()) {
+					dirCache[relSlashLower] = { std::wstring(), std::wstring() };
+					return false;
+				}
+				curSrc = subIt->second.first;
+				curDst = subIt->second.second;
+			} else {
+				std::wstring foundSrc = FindChildDirWin32(curSrc, seg);
+				if (foundSrc.empty()) {
+					dirCache[builtRel] = { std::wstring(), std::wstring() };
+					dirCache[relSlashLower] = { std::wstring(), std::wstring() };
+					return false;
+				}
+				size_t lastSep = foundSrc.find_last_of((wchar_t)92);
+				std::wstring exactLeaf = (lastSep == std::wstring::npos) ? seg : foundSrc.substr(lastSep + 1);
+				curSrc = foundSrc;
+				curDst = curDst + sep + exactLeaf;
+				CreateDirectoryW(curDst.c_str(), nullptr);
+				RecordDiscoveredPath(true, curDst);
+				dirCache[builtRel] = { curSrc, curDst };
+			}
+			depth++;
 		}
-	} while (FindNextFileW(h, &fd));
-	FindClose(h);
+		if (nextSlash == std::wstring::npos) break;
+		pos = nextSlash + 1;
+	}
+
+	outSrc = curSrc;
+	outDst = curDst;
+	return !outSrc.empty();
+}
+
+static void StreamWin32SurgicalModAssets(
+	const std::wstring& modSrcDir,
+	const std::wstring& modDstDir,
+	const std::string& modLabel,
+	bool rootLooseOnly,
+	const std::unordered_map<std::wstring, std::vector<LeafRule>>& groupedRules,
+	const AddWin32JobFn& enqueue)
+{
+	if (groupedRules.empty()) return;
+	std::unordered_map<std::wstring, std::pair<std::wstring, std::wstring>> dirCache;
+	std::wstring sep(1, (wchar_t)92);
+
+	for (const auto& kv : groupedRules) {
+		const std::wstring& parentRelLower = kv.first;
+		const std::vector<LeafRule>& rules = kv.second;
+		if (rules.empty()) continue;
+
+		std::wstring parentSrc, parentDst;
+		if (!ResolveRelDirPairWin32(modSrcDir, modDstDir, parentRelLower, rootLooseOnly, dirCache, parentSrc, parentDst)) {
+			continue;
+		}
+
+		std::wstring pattern = parentSrc + sep + (wchar_t)42;
+		WIN32_FIND_DATAW fd = {};
+		HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+		if (h == INVALID_HANDLE_VALUE) continue;
+
+		do {
+			if (IsDotEntry(fd.cFileName)) continue;
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) continue;
+
+			std::wstring nameLower = ToLowerWide(fd.cFileName);
+			std::wstring childSrc = parentSrc + sep + fd.cFileName;
+			std::wstring childDst = parentDst + sep + fd.cFileName;
+
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				if (MatchesDirRule(nameLower, rules)) {
+					StreamWin32TreeFiltered(childSrc, childDst, modLabel, false, false, 0, enqueue);
+				}
+			} else {
+				std::wstring stemLower = StripExtensionLower(nameLower);
+				if (MatchesFileRule(nameLower, stemLower, rules)) {
+					enqueue(childSrc, childDst, modLabel);
+				}
+			}
+		} while (FindNextFileW(h, &fd));
+		FindClose(h);
+	}
 }
 
 static void StreamWin32SongAudioOnly(
@@ -1204,50 +1381,146 @@ static Windows::Storage::StorageFolder^ FindChildFolderBroker(
 	return nullptr;
 }
 
-static void StreamBrokerModExcludeSongs(
-	Windows::Storage::StorageFolder^ srcDir,
-	Windows::Storage::StorageFolder^ dstDir,
+struct BrokerDirCacheEntry {
+	std::wstring relLower;
+	Windows::Storage::StorageFolder^ src;
+	Windows::Storage::StorageFolder^ dst;
+};
+
+static bool ResolveRelDirPairBroker(
+	Windows::Storage::StorageFolder^ modSrcRoot,
+	Windows::Storage::StorageFolder^ modDstRoot,
+	const std::wstring& relSlashLower,
+	bool rootLooseOnly,
+	std::vector<BrokerDirCacheEntry>& cache,
+	Windows::Storage::StorageFolder^& outSrc,
+	Windows::Storage::StorageFolder^& outDst)
+{
+	for (const auto& e : cache) {
+		if (e.relLower == relSlashLower) {
+			outSrc = e.src;
+			outDst = e.dst;
+			return (outSrc != nullptr && outDst != nullptr);
+		}
+	}
+
+	Windows::Storage::StorageFolder^ curSrc = modSrcRoot;
+	Windows::Storage::StorageFolder^ curDst = modDstRoot;
+	std::wstring builtRel;
+
+	size_t pos = 0;
+	int depth = 0;
+	while (pos <= relSlashLower.size()) {
+		size_t nextSlash = relSlashLower.find((wchar_t)47, pos);
+		std::wstring seg = (nextSlash == std::wstring::npos) ? relSlashLower.substr(pos) : relSlashLower.substr(pos, nextSlash - pos);
+		if (!seg.empty()) {
+			if (depth == 0 && rootLooseOnly && !IsReservedModSubfolder(seg)) {
+				cache.push_back({ relSlashLower, nullptr, nullptr });
+				return false;
+			}
+			builtRel = builtRel.empty() ? seg : (builtRel + L"/" + seg);
+			bool hit = false;
+			for (const auto& e : cache) {
+				if (e.relLower == builtRel) {
+					hit = true;
+					curSrc = e.src;
+					curDst = e.dst;
+					break;
+				}
+			}
+			if (hit) {
+				if (curSrc == nullptr || curDst == nullptr) {
+					cache.push_back({ relSlashLower, nullptr, nullptr });
+					return false;
+				}
+			} else {
+				auto foundSrc = FindChildFolderBroker(curSrc, seg);
+				if (foundSrc == nullptr) {
+					cache.push_back({ builtRel, nullptr, nullptr });
+					cache.push_back({ relSlashLower, nullptr, nullptr });
+					return false;
+				}
+				auto nextDst = WaitOp(curDst->CreateFolderAsync(foundSrc->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
+				if (nextDst == nullptr) {
+					cache.push_back({ builtRel, nullptr, nullptr });
+					cache.push_back({ relSlashLower, nullptr, nullptr });
+					return false;
+				}
+				RecordBrokerFolder(nextDst);
+				curSrc = foundSrc;
+				curDst = nextDst;
+				cache.push_back({ builtRel, curSrc, curDst });
+			}
+			depth++;
+		}
+		if (nextSlash == std::wstring::npos) break;
+		pos = nextSlash + 1;
+	}
+
+	outSrc = curSrc;
+	outDst = curDst;
+	return (outSrc != nullptr && outDst != nullptr);
+}
+
+static void StreamBrokerSurgicalModAssets(
+	Windows::Storage::StorageFolder^ modSrc,
+	Windows::Storage::StorageFolder^ modDst,
 	const std::string& modLabel,
 	bool rootLooseOnly,
-	int depth,
+	const std::unordered_map<std::wstring, std::vector<LeafRule>>& groupedRules,
 	const AddBrokerJobFn& enqueue)
 {
-	if (srcDir == nullptr || dstDir == nullptr || depth > 20) return;
-	RecordBrokerFolder(dstDir);
-	try {
-		auto filesOp = srcDir->GetFilesAsync();
-		auto dirsOp = srcDir->GetFoldersAsync();
-		auto files = WaitOp(filesOp, 30000);
-		auto subDirs = WaitOp(dirsOp, 30000);
+	if (modSrc == nullptr || modDst == nullptr || groupedRules.empty()) return;
+	std::vector<BrokerDirCacheEntry> dirCache;
 
-		if (files != nullptr) {
-			unsigned int fc = files->Size;
-			for (unsigned int i = 0; i < fc; ++i) {
-				auto f = files->GetAt(i);
-				if (f == nullptr || f->Name == nullptr) continue;
-				enqueue(f, dstDir, modLabel);
-			}
+	for (const auto& kv : groupedRules) {
+		const std::wstring& parentRelLower = kv.first;
+		const std::vector<LeafRule>& rules = kv.second;
+		if (rules.empty()) continue;
+
+		Windows::Storage::StorageFolder^ parentSrc = nullptr;
+		Windows::Storage::StorageFolder^ parentDst = nullptr;
+		if (!ResolveRelDirPairBroker(modSrc, modDst, parentRelLower, rootLooseOnly, dirCache, parentSrc, parentDst)) {
+			continue;
 		}
 
-		if (subDirs != nullptr) {
-			unsigned int dc = subDirs->Size;
-			for (unsigned int i = 0; i < dc; ++i) {
-				auto sf = subDirs->GetAt(i);
-				if (sf == nullptr || sf->Name == nullptr) continue;
-				const wchar_t* wname = sf->Name->Data();
-				if (wname && wname[0] == (wchar_t)46) continue;
-				if (depth == 0) {
-					std::wstring subLower = ToLowerWide(wname);
-					if (subLower == L"songs") continue;
-					if (rootLooseOnly && !IsReservedModSubfolder(subLower)) continue;
-				}
-				auto dstSub = WaitOp(dstDir->CreateFolderAsync(sf->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
-				if (dstSub != nullptr) {
-					StreamBrokerModExcludeSongs(sf, dstSub, modLabel, false, depth + 1, enqueue);
+		try {
+			auto filesOp = parentSrc->GetFilesAsync();
+			auto dirsOp = parentSrc->GetFoldersAsync();
+			auto files = WaitOp(filesOp, 25000);
+			auto subDirs = WaitOp(dirsOp, 25000);
+
+			if (files != nullptr) {
+				unsigned int fc = files->Size;
+				for (unsigned int i = 0; i < fc; ++i) {
+					auto f = files->GetAt(i);
+					if (f == nullptr || f->Name == nullptr) continue;
+					std::wstring fLower = ToLowerWide(f->Name->Data());
+					std::wstring stemLower = StripExtensionLower(fLower);
+					if (MatchesFileRule(fLower, stemLower, rules)) {
+						enqueue(f, parentDst, modLabel);
+					}
 				}
 			}
-		}
-	} catch (...) {}
+
+			if (subDirs != nullptr) {
+				unsigned int dc = subDirs->Size;
+				for (unsigned int i = 0; i < dc; ++i) {
+					auto sf = subDirs->GetAt(i);
+					if (sf == nullptr || sf->Name == nullptr) continue;
+					const wchar_t* wname = sf->Name->Data();
+					if (wname && wname[0] == (wchar_t)46) continue;
+					std::wstring dLower = ToLowerWide(wname);
+					if (MatchesDirRule(dLower, rules)) {
+						auto dstSub = WaitOp(parentDst->CreateFolderAsync(sf->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
+						if (dstSub != nullptr) {
+							StreamBrokerTreeFiltered(sf, dstSub, modLabel, false, false, 0, enqueue);
+						}
+					}
+				}
+			}
+		} catch (...) {}
+	}
 }
 
 static void StreamBrokerSongAudioOnly(
@@ -1450,19 +1723,27 @@ static bool NeedsSongModSync(const char* modsJoinedUtf8, const char* songsJoined
 	bool needed = false;
 	for (const auto& m : reqMods) {
 		std::wstring ml = ToLowerWide(m);
-		if (!onlyAudio && g_fullySyncedMods.find(ml) == g_fullySyncedMods.end()) {
-			needed = true;
-			break;
-		}
-
 		std::wstring modDst = (ml == L"__root__") ? dstModsRoot : FindChildDirWin32(dstModsRoot, m);
 		if (modDst.empty()) continue;
+
+		if (reqSongs.empty() && !onlyAudio) {
+			std::wstring fallbackKey = ml + L"|__default__";
+			if (g_syncedSongAssets.find(fallbackKey) == g_syncedSongAssets.end()) {
+				needed = true;
+				break;
+			}
+		}
 
 		for (const auto& s : reqSongs) {
 			std::wstring sk = NormalizeSongKey(s);
 			if (sk.empty()) continue;
 			std::wstring songKey = ml + L"|" + sk;
-			if (g_syncedSongs.find(songKey) == g_syncedSongs.end()) {
+			if (!onlyAudio) {
+				if (g_syncedSongAssets.find(songKey) == g_syncedSongAssets.end()) {
+					needed = true;
+					break;
+				}
+			} else if (g_syncedSongs.find(songKey) == g_syncedSongs.end()) {
 				if (HasCachedSongSkeletonDir(modDst, s)) {
 					needed = true;
 					break;
@@ -1480,6 +1761,7 @@ static bool NeedsSongModSync(const char* modsJoinedUtf8, const char* songsJoined
 static void ExecuteScopedModAndSongSync(
 	const std::vector<std::wstring>& rawMods,
 	const std::vector<std::wstring>& reqSongs,
+	const std::vector<std::wstring>& assetSpecs,
 	bool onlyAudio)
 {
 	int mode = 0;
@@ -1488,7 +1770,6 @@ static void ExecuteScopedModAndSongSync(
 	Windows::Storage::StorageFolder^ brokerSrc = nullptr;
 	Windows::Storage::StorageFolder^ brokerDst = nullptr;
 	std::vector<std::wstring> targetMods = rawMods;
-	std::vector<bool> modNeedsFull;
 
 	EnterCriticalSection(&g_usbLock);
 	mode = g_usbMode;
@@ -1501,11 +1782,12 @@ static void ExecuteScopedModAndSongSync(
 	if (g_hasLooseRootMod) {
 		targetMods.insert(targetMods.begin(), L"__root__");
 	}
-	for (const auto& m : targetMods) {
-		bool nf = (!onlyAudio) && (g_fullySyncedMods.find(ToLowerWide(m)) == g_fullySyncedMods.end());
-		modNeedsFull.push_back(nf);
-	}
 	LeaveCriticalSection(&g_usbLock);
+
+	std::unordered_map<std::wstring, std::vector<LeafRule>> groupedRules;
+	if (!onlyAudio && !assetSpecs.empty()) {
+		groupedRules = BuildGroupedSongRules(assetSpecs);
+	}
 
 	if (mode == 1 && !srcWin32.empty() && !dstWin32.empty()) {
 		RunWin32StreamingPipeline([&](const AddWin32JobFn& enqueue) {
@@ -1526,8 +1808,8 @@ static void ExecuteScopedModAndSongSync(
 				CreateDirectoryW(modDst.c_str(), nullptr);
 				RecordDiscoveredPath(true, modDst);
 
-				if (modNeedsFull[i]) {
-					StreamWin32ModExcludeSongs(modSrc, modDst, modLabel, isRoot, 0, enqueue);
+				if (!onlyAudio && !groupedRules.empty()) {
+					StreamWin32SurgicalModAssets(modSrc, modDst, modLabel, isRoot, groupedRules, enqueue);
 				}
 				if (!reqSongs.empty()) {
 					StreamWin32SongAudioOnly(modSrc, modDst, modLabel, reqSongs, enqueue);
@@ -1552,8 +1834,8 @@ static void ExecuteScopedModAndSongSync(
 				if (mDst == nullptr) continue;
 				RecordBrokerFolder(mDst);
 
-				if (modNeedsFull[i]) {
-					StreamBrokerModExcludeSongs(mSrc, mDst, modLabel, isRoot, 0, enqueue);
+				if (!onlyAudio && !groupedRules.empty()) {
+					StreamBrokerSurgicalModAssets(mSrc, mDst, modLabel, isRoot, groupedRules, enqueue);
 				}
 				if (!reqSongs.empty()) {
 					StreamBrokerSongAudioOnly(mSrc, mDst, modLabel, reqSongs, enqueue);
@@ -1565,20 +1847,24 @@ static void ExecuteScopedModAndSongSync(
 	EnterCriticalSection(&g_usbLock);
 	for (const auto& m : targetMods) {
 		std::wstring ml = ToLowerWide(m);
-		if (!onlyAudio) {
-			g_fullySyncedMods.insert(ml);
+		if (reqSongs.empty() && !onlyAudio) {
+			g_syncedSongAssets.insert(ml + L"|__default__");
 		}
 		for (const auto& s : reqSongs) {
 			std::wstring sk = NormalizeSongKey(s);
 			if (!sk.empty()) {
-				g_syncedSongs.insert(ml + L"|" + sk);
+				std::wstring key = ml + L"|" + sk;
+				g_syncedSongs.insert(key);
+				if (!onlyAudio) {
+					g_syncedSongAssets.insert(key);
+				}
 			}
 		}
 	}
 	LeaveCriticalSection(&g_usbLock);
 }
 
-static void StartAsyncSongModSync(const char* modsJoinedUtf8, const char* songsJoinedUtf8)
+static void StartAsyncSongModSync(const char* modsJoinedUtf8, const char* songsJoinedUtf8, const char* assetsJoinedUtf8)
 {
 	EnsureUsbInit();
 	while (InterlockedCompareExchange(&g_syncState, 0, 0) == 1) {
@@ -1592,10 +1878,11 @@ static void StartAsyncSongModSync(const char* modsJoinedUtf8, const char* songsJ
 
 	std::vector<std::wstring> modsVec = SplitLinesWide(modsJoinedUtf8);
 	std::vector<std::wstring> songsVec = SplitLinesWide(songsJoinedUtf8);
+	std::vector<std::wstring> assetsVec = SplitLinesWide(assetsJoinedUtf8);
 
-	std::thread([modsVec, songsVec]() {
+	std::thread([modsVec, songsVec, assetsVec]() {
 		try {
-			ExecuteScopedModAndSongSync(modsVec, songsVec, false);
+			ExecuteScopedModAndSongSync(modsVec, songsVec, assetsVec, false);
 		} catch (...) {}
 		InterlockedExchange(&g_scanActive, 0);
 		InterlockedExchange(&g_syncState, 2);
@@ -1618,11 +1905,161 @@ static void SyncSongAudioBlocking(const char* modsJoinedUtf8, const char* songsJ
 
 	std::vector<std::wstring> modsVec = SplitLinesWide(modsJoinedUtf8);
 	std::vector<std::wstring> songsVec = SplitLinesWide(songsJoinedUtf8);
+	std::vector<std::wstring> emptyAssets;
 	try {
-		ExecuteScopedModAndSongSync(modsVec, songsVec, true);
+		ExecuteScopedModAndSongSync(modsVec, songsVec, emptyAssets, true);
 	} catch (...) {}
 	InterlockedExchange(&g_scanActive, 0);
 	InterlockedExchange(&g_syncState, 2);
+}
+
+// On-demand single-asset fallback if a Lua/HScript dynamically computes an asset path at runtime!
+static bool TrySyncSingleModAssetBlocking(const char* modsJoinedUtf8, const char* relKeyUtf8)
+{
+	EnsureUsbInit();
+	if (!relKeyUtf8 || !*relKeyUtf8) return false;
+
+	std::wstring relNorm = NormalizeSlashWide(Utf8ToWide(relKeyUtf8));
+	while (!relNorm.empty() && relNorm.front() == (wchar_t)47) relNorm.erase(0, 1);
+	if (relNorm.empty()) return false;
+
+	std::wstring relLower = ToLowerWide(relNorm);
+	size_t firstSlash = relLower.find((wchar_t)47);
+	if (firstSlash == std::wstring::npos || firstSlash == 0) return false;
+
+	std::wstring topSeg = relLower.substr(0, firstSlash);
+	if (!IsReservedModSubfolder(topSeg)) return false;
+
+	size_t lastSlash = relLower.find_last_of((wchar_t)47);
+	if (lastSlash == std::wstring::npos || lastSlash + 1 >= relLower.size()) return false;
+	std::wstring parentRelLower = relLower.substr(0, lastSlash);
+	std::wstring fileLower = relLower.substr(lastSlash + 1);
+	std::wstring stemLower = StripExtensionLower(fileLower);
+	bool syncAtlasSiblings = EndsWithLower(fileLower, L".png") || EndsWithLower(fileLower, L".xml") || EndsWithLower(fileLower, L".json");
+
+	int mode = 0;
+	std::wstring srcWin32;
+	std::wstring dstWin32;
+	Windows::Storage::StorageFolder^ brokerSrc = nullptr;
+	Windows::Storage::StorageFolder^ brokerDst = nullptr;
+	std::vector<std::wstring> rawMods = SplitLinesWide(modsJoinedUtf8);
+	std::vector<std::wstring> modsToProbe;
+
+	EnterCriticalSection(&g_usbLock);
+	mode = g_usbMode;
+	if (mode == 0) {
+		LeaveCriticalSection(&g_usbLock);
+		return false;
+	}
+	srcWin32 = g_usbSrcModsWin32;
+	dstWin32 = g_dstModsWin32;
+	if (g_brokerRefs != nullptr) {
+		brokerSrc = g_brokerRefs->srcMods;
+		brokerDst = g_brokerRefs->dstMods;
+	}
+	if (g_hasLooseRootMod) {
+		rawMods.push_back(L"__root__");
+	}
+	for (const auto& m : rawMods) {
+		std::wstring ml = ToLowerWide(m);
+		std::wstring pkey = ml + L"|" + (syncAtlasSiblings ? (parentRelLower + L"/" + stemLower + L".*") : relLower);
+		if (g_onDemandProbedLower.insert(pkey).second) {
+			modsToProbe.push_back(m);
+		}
+	}
+	LeaveCriticalSection(&g_usbLock);
+
+	if (modsToProbe.empty()) return false;
+
+	bool copiedAny = false;
+	std::wstring sep(1, (wchar_t)92);
+
+	if (mode == 1 && !srcWin32.empty() && !dstWin32.empty()) {
+		for (const auto& mod : modsToProbe) {
+			std::wstring ml = ToLowerWide(mod);
+			bool isRoot = (ml == L"__root__");
+			std::wstring modSrc = isRoot ? srcWin32 : FindChildDirWin32(srcWin32, mod);
+			if (modSrc.empty()) continue;
+
+			size_t pos = modSrc.find_last_of((wchar_t)92);
+			std::wstring leaf = isRoot ? std::wstring() : ((pos == std::wstring::npos) ? mod : modSrc.substr(pos + 1));
+			std::wstring modDst = isRoot ? dstWin32 : (dstWin32 + sep + leaf);
+
+			std::unordered_map<std::wstring, std::pair<std::wstring, std::wstring>> dirCache;
+			std::wstring parentSrc, parentDst;
+			if (!ResolveRelDirPairWin32(modSrc, modDst, parentRelLower, isRoot, dirCache, parentSrc, parentDst)) {
+				continue;
+			}
+
+			std::wstring pattern = parentSrc + sep + (wchar_t)42;
+			WIN32_FIND_DATAW fd = {};
+			HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+			if (h == INVALID_HANDLE_VALUE) continue;
+
+			do {
+				if (IsDotEntry(fd.cFileName)) continue;
+				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+				std::wstring nLower = ToLowerWide(fd.cFileName);
+				bool match = (nLower == fileLower) || (syncAtlasSiblings && StripExtensionLower(nLower) == stemLower);
+				if (match) {
+					std::wstring cSrc = parentSrc + sep + fd.cFileName;
+					std::wstring cDst = parentDst + sep + fd.cFileName;
+					if (!LocalFileAlreadyCached(cDst)) {
+						CopyFileExW(cSrc.c_str(), cDst.c_str(), nullptr, nullptr, nullptr, 0);
+						SetFileAttributesW(cDst.c_str(), FILE_ATTRIBUTE_NORMAL);
+					}
+					RecordDiscoveredPath(false, cDst);
+					copiedAny = true;
+				}
+			} while (FindNextFileW(h, &fd));
+			FindClose(h);
+			if (copiedAny) break;
+		}
+	} else if (mode == 2 && brokerSrc != nullptr && brokerDst != nullptr) {
+		for (const auto& mod : modsToProbe) {
+			std::wstring ml = ToLowerWide(mod);
+			bool isRoot = (ml == L"__root__");
+			Windows::Storage::StorageFolder^ mSrc = isRoot ? brokerSrc : FindChildFolderBroker(brokerSrc, mod);
+			if (mSrc == nullptr) continue;
+
+			Windows::Storage::StorageFolder^ mDst = isRoot
+				? brokerDst
+				: WaitOp(brokerDst->CreateFolderAsync(mSrc->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 10000);
+			if (mDst == nullptr) continue;
+			RecordBrokerFolder(mDst);
+
+			std::vector<BrokerDirCacheEntry> dirCache;
+			Windows::Storage::StorageFolder^ parentSrc = nullptr;
+			Windows::Storage::StorageFolder^ parentDst = nullptr;
+			if (!ResolveRelDirPairBroker(mSrc, mDst, parentRelLower, isRoot, dirCache, parentSrc, parentDst)) {
+				continue;
+			}
+
+			try {
+				auto files = WaitOp(parentSrc->GetFilesAsync(), 15000);
+				if (files != nullptr) {
+					unsigned int fc = files->Size;
+					for (unsigned int i = 0; i < fc; ++i) {
+						auto f = files->GetAt(i);
+						if (f == nullptr || f->Name == nullptr) continue;
+						std::wstring nLower = ToLowerWide(f->Name->Data());
+						bool match = (nLower == fileLower) || (syncAtlasSiblings && StripExtensionLower(nLower) == stemLower);
+						if (match) {
+							WaitOp(f->CopyAsync(parentDst, f->Name, Windows::Storage::NameCollisionOption::ReplaceExisting), 20000);
+							if (parentDst->Path != nullptr && parentDst->Path->Length() > 0) {
+								std::wstring cDst = std::wstring(parentDst->Path->Data()) + sep + f->Name->Data();
+								RecordDiscoveredPath(false, cDst);
+							}
+							copiedAny = true;
+						}
+					}
+				}
+			} catch (...) {}
+			if (copiedAny) break;
+		}
+	}
+
+	return copiedAny;
 }
 
 static std::string GetResolvedRoot()
@@ -1691,11 +2128,30 @@ class StorageUtil
 		return untyped __cpp__('psych_uwp_usb::NeedsSongModSync({0}.utf8_str(), {1}.utf8_str(), {2})', modsJoined, songsJoined, onlyAudio);
 	}
 
-	public static function startSongModSync(mods:Array<String>, songs:Array<String>):Void
+	public static function startSongModSync(mods:Array<String>, songs:Array<String>, ?assetTargets:Array<String>):Void
 	{
 		final modsJoined:String = (mods != null) ? mods.join('\n') : '';
 		final songsJoined:String = (songs != null) ? songs.join('\n') : '';
-		untyped __cpp__('psych_uwp_usb::StartAsyncSongModSync({0}.utf8_str(), {1}.utf8_str())', modsJoined, songsJoined);
+		final assetsJoined:String = (assetTargets != null) ? assetTargets.join('\n') : '';
+		untyped __cpp__('psych_uwp_usb::StartAsyncSongModSync({0}.utf8_str(), {1}.utf8_str(), {2}.utf8_str())', modsJoined, songsJoined, assetsJoined);
+	}
+
+	public static function trySyncModRelativeFileOnDemand(relKey:String):Bool
+	{
+		if (relKey == null || relKey.length == 0)
+			return false;
+		var modsList:Array<String> = [];
+		if (backend.Mods.currentModDirectory != null && backend.Mods.currentModDirectory.trim().length > 0)
+			modsList.push(backend.Mods.currentModDirectory.trim());
+		for (gm in backend.Mods.getGlobalMods())
+			if (gm != null && gm.trim().length > 0 && !modsList.contains(gm.trim()))
+				modsList.push(gm.trim());
+
+		final modsJoined:String = modsList.join('\n');
+		final synced:Bool = untyped __cpp__('psych_uwp_usb::TrySyncSingleModAssetBlocking({0}.utf8_str(), {1}.utf8_str())', modsJoined, relKey);
+		if (synced)
+			backend.Paths.drainPendingModRamEntries();
+		return synced;
 	}
 
 	public static function ensureSongAudioSyncedBlocking(modFolder:String, songs:Array<String>):Void

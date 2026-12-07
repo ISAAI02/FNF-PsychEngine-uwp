@@ -223,7 +223,7 @@ class ClientPrefs {
 			Main.fpsVar.visible = data.showFPS;
 
 		#if (!html5 && !switch)
-		FlxG.autoPause = ClientPrefs.data.autoPause;
+		FlxG.autoPause = #if winrt false #else ClientPrefs.data.autoPause #end;
 
 		if(FlxG.save.data.framerate == null) {
 			final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
@@ -244,25 +244,7 @@ class ClientPrefs {
 		#end
 		#end
 
-		if (data.fpsRework)
-			FlxG.stage.window.frameRate = data.framerate;
-		else
-		{
-			if (data.framerate > FlxG.drawFramerate)
-			{
-				FlxG.updateFramerate = data.framerate;
-				FlxG.drawFramerate = data.framerate;
-			}
-			else
-			{
-				FlxG.drawFramerate = data.framerate;
-				FlxG.updateFramerate = data.framerate;
-			}
-			#if winrt
-			if (FlxG.stage != null && FlxG.stage.window != null)
-				FlxG.stage.window.frameRate = data.framerate;
-			#end
-		}
+		applyFramerate();
 
 		if(FlxG.save.data.gameplaySettings != null)
 		{
@@ -303,6 +285,31 @@ class ClientPrefs {
 			}
 			reloadVolumeKeys();
 		}
+	}
+
+	public static function applyFramerate():Void
+	{
+		final targetFps:Int = data.framerate;
+		if (targetFps > FlxG.drawFramerate)
+		{
+			FlxG.updateFramerate = targetFps;
+			FlxG.drawFramerate = targetFps;
+		}
+		else
+		{
+			FlxG.drawFramerate = targetFps;
+			FlxG.updateFramerate = targetFps;
+		}
+		if (FlxG.stage != null)
+		{
+			FlxG.stage.frameRate = targetFps;
+			if (FlxG.stage.window != null)
+				FlxG.stage.window.frameRate = targetFps;
+		}
+		#if winrt
+		if (FlxG.game != null)
+			FlxG.game.focusLostFramerate = targetFps;
+		#end
 	}
 
 	inline public static function getEffectiveNoteOffset():Int

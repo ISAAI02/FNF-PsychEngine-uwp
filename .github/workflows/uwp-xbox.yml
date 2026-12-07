@@ -60,11 +60,29 @@ jobs:
         with:
           path: C:\haxelib
           key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
+          restore-keys: |
+            uwp-haxelib-winrt64-v2-
 
       - name: Install Haxelibs & Patch UWP Toolchain
         if: steps.cache-haxelib.outputs.cache-hit != 'true'
-        shell: cmd
-        run: call setup\windows-uwp.bat
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
+            Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
+            foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
+              $gitDir = "C:\haxelib\$lib\git"
+              if (Test-Path (Join-Path $gitDir ".git")) {
+                & git -C $gitDir checkout -- .
+              }
+            }
+            Get-ChildItem "C:\haxelib\lime" -Recurse -Filter "liblime-19.lib" -ErrorAction SilentlyContinue | Remove-Item -Force
+            powershell -NoProfile -ExecutionPolicy Bypass -File "setup\patch-uwp-toolchain.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "patch-uwp-toolchain.ps1 failed ($LASTEXITCODE)" }
+          } else {
+            & cmd /c "call setup\windows-uwp.bat"
+            if ($LASTEXITCODE -ne 0) { throw "windows-uwp.bat failed ($LASTEXITCODE)" }
+          }
 
       - name: Build Lime Static Library for WinRT64 (Xbox Series UWP)
         shell: pwsh

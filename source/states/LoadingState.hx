@@ -15,6 +15,9 @@ import flash.media.Sound;
 
 import backend.Song;
 import backend.StageData;
+#if (winrt && MODS_ALLOWED)
+import backend.SongAssetResolver;
+#end
 import objects.Character;
 
 import sys.thread.Thread;
@@ -228,8 +231,8 @@ class LoadingState extends MusicBeatState
 					if (usbStatusText != null)
 					{
 						usbStatusText.text = (total > 0)
-							? 'Escaneando y guardando en cache: $modLabel ($done / $total)...'
-							: 'Escaneando y guardando en cache: $modLabel...';
+							? 'Cargando recursos de la cancion desde USB: $modLabel ($done / $total)...'
+							: 'Preparando recursos de la cancion: $modLabel...';
 					}
 				}
 				else
@@ -441,13 +444,14 @@ class LoadingState extends MusicBeatState
 			var targets = collectActiveModsAndSongs();
 			if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
 			{
+				var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
 				pendingUsbSongSync = true;
 				hadUsbSongSyncThisLoad = true;
 				maxUsbProgressRatio = 0;
 				initialThreadCompleted = false;
 				loaded = 0;
 				loadMax = 100;
-				StorageUtil.startSongModSync(targets.mods, targets.songs);
+				StorageUtil.startSongModSync(targets.mods, targets.songs, songAssets);
 			}
 		}
 		if (pendingUsbSongSync)
@@ -555,6 +559,7 @@ class LoadingState extends MusicBeatState
 		var targets = collectActiveModsAndSongs();
 		if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
 		{
+			var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
 			imagesToPrepare = [];
 			soundsToPrepare = [];
 			musicToPrepare = [];
@@ -565,7 +570,7 @@ class LoadingState extends MusicBeatState
 			pendingUsbSongSync = true;
 			hadUsbSongSyncThisLoad = true;
 			maxUsbProgressRatio = 0;
-			StorageUtil.startSongModSync(targets.mods, targets.songs);
+			StorageUtil.startSongModSync(targets.mods, targets.songs, songAssets);
 			return;
 		}
 		pendingUsbSongSync = false;

@@ -326,6 +326,16 @@ class Paths
 
 			if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
 				return true;
+			#if winrt
+			if (tryOnDemandUsbAsset(modKey))
+			{
+				for (mod in Mods.getGlobalMods())
+					if (fastExists(mods('$mod/$modKey')))
+						return true;
+				if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
+					return true;
+			}
+			#end
 			#if (linux || android)
 			else if (findFile(modKey) != null)
 				return true;
@@ -522,8 +532,52 @@ class Paths
 		if (fallbackModPath != null && FileSystem.exists(fallbackModPath))
 			return fallbackModPath;
 		#end
+		#if winrt
+		if (tryOnDemandUsbAsset(key))
+		{
+			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
+			{
+				var retryCur:String = mods(Mods.currentModDirectory + '/' + key);
+				if (fastExists(retryCur))
+					return retryCur;
+			}
+			for (mod in Mods.getGlobalMods())
+			{
+				var retryGlob:String = mods(mod + '/' + key);
+				if (fastExists(retryGlob))
+					return retryGlob;
+			}
+			var retryRoot:String = mods(key);
+			if (fastExists(retryRoot))
+				return retryRoot;
+		}
+		#end
 		return (#if (android || winrt) StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key);
 	}
+
+	#if winrt
+	private static function tryOnDemandUsbAsset(relKey:String):Bool
+	{
+		if (!_modRamReady || relKey == null || relKey.length < 7)
+			return false;
+		var norm:String = relKey.replace('\\', '/');
+		while (norm.startsWith('/')) norm = norm.substr(1);
+		var low:String = norm.toLowerCase();
+		if (low.startsWith('images/'))
+		{
+			if (low.startsWith('images/icons/') ||
+				low.startsWith('images/storymenu/') ||
+				low.startsWith('images/menudifficulties/') ||
+				low.startsWith('images/menucharacters/') ||
+				low.startsWith('images/menubackgrounds/'))
+				return false;
+			return StorageUtil.trySyncModRelativeFileOnDemand(norm);
+		}
+		if (low.startsWith('sounds/') || low.startsWith('music/') || low.startsWith('videos/') || low.startsWith('songs/'))
+			return StorageUtil.trySyncModRelativeFileOnDemand(norm);
+		return false;
+	}
+	#end
 
 	#if (linux || android)
 	static function findFile(key:String):String {

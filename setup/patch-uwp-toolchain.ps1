@@ -81,6 +81,169 @@ if (Test-Path $sdlFilesXml) {
     }
 }
 
+# 2a-audio. Patch SDL_wasapi.c & SDL_wasapi_winrt.cpp:
+#    - Boost WASAPI audio mixer thread priority to THREAD_PRIORITY_TIME_CRITICAL on UWP/Xbox
+#    - Request clean 2-channel Stereo 32-bit IEEE Float (48 kHz) with AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#      | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY and a stable ~32ms shared buffer instead of tiny ~3ms
+#      MinimumDevicePeriod + AUDCLNT_STREAMFLAGS_RATEADJUST (eliminates robotic/buzzing HDMI audio & 5.1/7.1 mismatch!)
+$sdlWasapiWinrtCpp = Join-Path $limeRoot "project\lib\sdl\src\audio\wasapi\SDL_wasapi_winrt.cpp"
+if (Test-Path $sdlWasapiWinrtCpp) {
+    $wwText = [System.IO.File]::ReadAllText($sdlWasapiWinrtCpp)
+    $oldThreadInit = "// !!! FIXME: set this thread to `"Pro Audio`" priority."
+    if ($wwText.Contains($oldThreadInit) -and -not $wwText.Contains("THREAD_PRIORITY_TIME_CRITICAL")) {
+        $wwTarget = @"
+void
+WASAPI_PlatformThreadInit(_THIS)
+{
+    // !!! FIXME: set this thread to "Pro Audio" priority.
+}
+"@
+        $wwReplace = @"
+void
+WASAPI_PlatformThreadInit(_THIS)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+}
+"@
+        $wwText = [regex]::Replace($wwText, 'void\s+WASAPI_PlatformThreadInit\(_THIS\)\s*\{\s*// !!! FIXME: set this thread to "Pro Audio" priority\.\s*\}', $wwReplace.Trim())
+        [System.IO.File]::WriteAllText($sdlWasapiWinrtCpp, $wwText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWasapiWinrtCpp -> boosted WASAPI audio thread to THREAD_PRIORITY_TIME_CRITICAL"
+    }
+}
+
+$sdlWasapiC = Join-Path $limeRoot "project\lib\sdl\src\audio\wasapi\SDL_wasapi.c"
+if (Test-Path $sdlWasapiC) {
+    $wcText = [System.IO.File]::ReadAllText($sdlWasapiC)
+    if (-not $wcText.Contains("PSYCH_UWP_WASAPI_HQ")) {
+        $oldRateDef = @"
+#ifndef AUDCLNT_STREAMFLAGS_RATEADJUST
+#define AUDCLNT_STREAMFLAGS_RATEADJUST  0x00100000
+#endif
+"@
+        $newRateDef = @"
+#ifndef AUDCLNT_STREAMFLAGS_RATEADJUST
+#define AUDCLNT_STREAMFLAGS_RATEADJUST  0x00100000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
+/* PSYCH_UWP_WASAPI_HQ */
+"@
+        $wcText = [regex]::Replace($wcText, '#ifndef\s+AUDCLNT_STREAMFLAGS_RATEADJUST[\s\S]*?#endif', $newRateDef.Trim(), 1)
+
+        $prepReplacement = @'
+    ret = IAudioClient_GetMixFormat(client, &waveformat);
+    if (FAILED(ret)) {
+        return WIN_SetErrorFromHRESULT("WASAPI can't determine mix format", ret);
+    }
+
+    SDL_assert(waveformat != NULL);
+    this->hidden->waveformat = waveformat;
+
+    {
+        REFERENCE_TIME default_period = 0;
+        REFERENCE_TIME min_period = 0;
+        if (FAILED(IAudioClient_GetDevicePeriod(client, &default_period, &min_period))) {
+            default_period = 100000; /* 10ms fallback */
+        }
+        /* Use ~32ms shared-mode ring buffer (~16ms per half-buffer callback) to prevent micro-underruns over HDMI */
+        duration = 320000;
+        if (default_period * 3 > duration) {
+            duration = default_period * 3;
+        }
+    }
+
+    /* On playback, request clean 2-channel Stereo 32-bit IEEE Float at the desired rate (48 kHz)
+       with Windows/Xbox high-quality SRC so Xbox OS handles HDMI Stereo/5.1/7.1/Dolby output natively! */
+    if (!this->iscapture && (sharemode == AUDCLNT_SHAREMODE_SHARED)) {
+        WAVEFORMATEXTENSIBLE stereo_ext;
+        const DWORD target_rate = (this->spec.freq > 0) ? (DWORD)this->spec.freq : waveformat->nSamplesPerSec;
+        DWORD hq_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+        SDL_zero(stereo_ext);
+        stereo_ext.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        stereo_ext.Format.nChannels = 2;
+        stereo_ext.Format.nSamplesPerSec = target_rate;
+        stereo_ext.Format.wBitsPerSample = 32;
+        stereo_ext.Format.nBlockAlign = 8;
+        stereo_ext.Format.nAvgBytesPerSec = target_rate * 8;
+        stereo_ext.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+        stereo_ext.Samples.wValidBitsPerSample = 32;
+        stereo_ext.dwChannelMask = 0x3; /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
+        stereo_ext.SubFormat = SDL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+        ret = IAudioClient_Initialize(client, sharemode, hq_flags, duration, 0, (WAVEFORMATEX *)&stereo_ext, NULL);
+        if (SUCCEEDED(ret)) {
+            this->spec.channels = 2;
+            this->spec.format = AUDIO_F32SYS;
+            this->spec.freq = (int)target_rate;
+            valid_format = SDL_TRUE;
+        }
+    }
+
+    if (!valid_format) {
+        this->spec.channels = (Uint8) waveformat->nChannels;
+
+        if ((waveformat->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) && (waveformat->wBitsPerSample == 32)) {
+            wasapi_format = AUDIO_F32SYS;
+        } else if ((waveformat->wFormatTag == WAVE_FORMAT_PCM) && (waveformat->wBitsPerSample == 16)) {
+            wasapi_format = AUDIO_S16SYS;
+        } else if ((waveformat->wFormatTag == WAVE_FORMAT_PCM) && (waveformat->wBitsPerSample == 32)) {
+            wasapi_format = AUDIO_S32SYS;
+        } else if (waveformat->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+            const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *) waveformat;
+            if ((SDL_memcmp(&ext->SubFormat, &SDL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, sizeof (GUID)) == 0) && (waveformat->wBitsPerSample == 32)) {
+                wasapi_format = AUDIO_F32SYS;
+            } else if ((SDL_memcmp(&ext->SubFormat, &SDL_KSDATAFORMAT_SUBTYPE_PCM, sizeof (GUID)) == 0) && (waveformat->wBitsPerSample == 16)) {
+                wasapi_format = AUDIO_S16SYS;
+            } else if ((SDL_memcmp(&ext->SubFormat, &SDL_KSDATAFORMAT_SUBTYPE_PCM, sizeof (GUID)) == 0) && (waveformat->wBitsPerSample == 32)) {
+                wasapi_format = AUDIO_S32SYS;
+            }
+        }
+
+        while ((!valid_format) && (test_format)) {
+            if (test_format == wasapi_format) {
+                this->spec.format = test_format;
+                valid_format = SDL_TRUE;
+                break;
+            }
+            test_format = SDL_NextAudioFormat();
+        }
+
+        if (!valid_format) {
+            return SDL_SetError("WASAPI: Unsupported audio format");
+        }
+
+        streamflags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        if (this->spec.freq != (int)waveformat->nSamplesPerSec) {
+            if (!this->iscapture && (sharemode == AUDCLNT_SHAREMODE_SHARED)) {
+                streamflags |= (AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY);
+                waveformat->nSamplesPerSec = (DWORD)this->spec.freq;
+                waveformat->nAvgBytesPerSec = waveformat->nSamplesPerSec * waveformat->nChannels * (waveformat->wBitsPerSample / 8);
+            } else {
+                this->spec.freq = waveformat->nSamplesPerSec;
+            }
+        }
+
+        ret = IAudioClient_Initialize(client, sharemode, streamflags, duration, sharemode == AUDCLNT_SHAREMODE_SHARED ? 0 : duration, waveformat, NULL);
+        if (FAILED(ret)) {
+            return WIN_SetErrorFromHRESULT("WASAPI can't initialize audio client", ret);
+        }
+    }
+'@
+        $prepPattern = 'ret = IAudioClient_GetMixFormat\(client, &waveformat\);[\s\S]*?ret = IAudioClient_Initialize\(client, sharemode, streamflags, duration, sharemode == AUDCLNT_SHAREMODE_SHARED \? 0 : duration, waveformat, NULL\);\s*if \(FAILED\(ret\)\) \{\s*return WIN_SetErrorFromHRESULT\("WASAPI can''t initialize audio client", ret\);\s*\}'
+        if ($wcText -notmatch $prepPattern) {
+            throw "Could not match WASAPI_PrepDevice block in $sdlWasapiC"
+        }
+        $wcText = [regex]::Replace($wcText, $prepPattern, $prepReplacement.Trim(), 1)
+        [System.IO.File]::WriteAllText($sdlWasapiC, $wcText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWasapiC -> 48kHz Stereo Float32 AUTOCONVERTPCM + SRC_DEFAULT_QUALITY + 32ms HDMI buffer"
+    }
+}
+
 # 2b. Create SDL_wgi_xinput.cpp & patch SDL_xinputjoystick.c + SDL_windowsjoystick.c:
 #     On Xbox One / Xbox Series X|S UWP, xinputuap.lib returns ERROR_DEVICE_NOT_CONNECTED!
 #     Bridge Windows::Gaming::Input::Gamepad directly into SDL_XInput* so all Xbox buttons,
@@ -617,13 +780,417 @@ if (Test-Path $sdlWindowCpp) {
 }
 
 # 6c. Patch Lime mojoal.c & OpenALBindings.cpp:
-#     MojoAL left AL_SEC_OFFSET, AL_SAMPLE_OFFSET, and AL_BYTE_OFFSET unimplemented (FIXME("offsets")),
-#     causing FlxG.sound.music.time to read uninitialized stack memory (notes flying past at warp speed,
-#     instant auto-Game Over, TitleState beat desync, and Weekend 1 SpectralAnalyzer crash).
+#     - Implement AL_SEC_OFFSET, AL_SAMPLE_OFFSET, and AL_BYTE_OFFSET (get & set)
+#     - Fix mono -3 dB (0.7071f) vocal cut vs stereo instrumental (AL_NONE default + unattenuated distance==0)
+#     - Replace broken SDL 2.0.12 SDL_AudioStream resampler with stateful continuous-phase 4-point Hermite
+#       cubic resampler supporting AL_PITCH natively with zero chunk-boundary metallic/robotic distortion
+#     - Open SDL audio with SDL_AUDIO_ALLOW_SAMPLES_CHANGE + soft-knee HDMI peak limiter above 0.90f
 $mojoalC = Join-Path $limeRoot "project\lib\mojoal\mojoal.c"
 if (Test-Path $mojoalC) {
     $mojoText = [System.IO.File]::ReadAllText($mojoalC)
-    if (-not $mojoText.Contains("mojoal_get_source_offset")) {
+    if (-not $mojoText.Contains("PSYCH_UWP_HERMITE_RESAMPLER")) {
+        # 1) Add stateful resampler fields to SIMDALIGNEDSTRUCT ALsource
+        $oldSourceTail = @"
+    ALint queue_channels;
+    ALsizei queue_frequency;
+};
+"@
+        $newSourceTail = @"
+    ALint queue_channels;
+    ALsizei queue_frequency;
+    double resample_pos;
+    ALint resample_hist_valid;
+    ALfloat resample_hist[4][2];
+};
+/* PSYCH_UWP_HERMITE_RESAMPLER */
+"@
+        $mojoText = [regex]::Replace($mojoText, 'ALint\s+queue_channels;\s*ALsizei\s+queue_frequency;\s*\};', $newSourceTail.Trim(), 1)
+
+        # 2) Replace mix_source_buffer + gapless AL_STATIC looping in mix_source_buffer_queue
+        $newMixSourceBuffer = @'
+static inline float mojoal_fetch_hermite_sample(
+    const float *data,
+    const int in_frames,
+    const int ch,
+    const float *next_data,
+    const int next_frames,
+    const ALfloat hist[4][2],
+    const int hist_valid,
+    const int idx,
+    const int c)
+{
+    if ((idx >= 0) && (idx < in_frames)) {
+        return data[idx * ch + c];
+    }
+    if (idx < 0) {
+        if (hist_valid > 0) {
+            int h = 4 + idx;
+            const int min_h = 4 - hist_valid;
+            if (h < min_h) h = min_h;
+            if (h > 3) h = 3;
+            return hist[h][c];
+        }
+        return data[c];
+    }
+    if (next_data && (next_frames > 0)) {
+        int nidx = idx - in_frames;
+        if (nidx >= next_frames) nidx = next_frames - 1;
+        return next_data[nidx * ch + c];
+    }
+    return data[(in_frames - 1) * ch + c];
+}
+
+static void mojoal_push_resample_history(ALsource *src, const float *data, const int in_frames, const int ch)
+{
+    int i, c;
+    if (in_frames <= 0) return;
+    if (in_frames >= 4) {
+        const float *tail = data + (in_frames - 4) * ch;
+        for (i = 0; i < 4; ++i) {
+            for (c = 0; c < ch; ++c) {
+                src->resample_hist[i][c] = tail[i * ch + c];
+            }
+            if (ch == 1) src->resample_hist[i][1] = src->resample_hist[i][0];
+        }
+        src->resample_hist_valid = 4;
+    } else {
+        const int keep = 4 - in_frames;
+        for (i = 0; i < keep; ++i) {
+            src->resample_hist[i][0] = src->resample_hist[i + in_frames][0];
+            src->resample_hist[i][1] = src->resample_hist[i + in_frames][1];
+        }
+        for (i = 0; i < in_frames; ++i) {
+            for (c = 0; c < ch; ++c) {
+                src->resample_hist[keep + i][c] = data[i * ch + c];
+            }
+            if (ch == 1) src->resample_hist[keep + i][1] = src->resample_hist[keep + i][0];
+        }
+        src->resample_hist_valid += in_frames;
+        if (src->resample_hist_valid > 4) src->resample_hist_valid = 4;
+    }
+}
+
+static ALboolean mix_source_buffer(ALCcontext *ctx, ALsource *src, BufferQueueItem *queue, float **stream, int *len)
+{
+    const ALbuffer *buffer = queue ? queue->buffer : NULL;
+    ALboolean processed = AL_TRUE;
+
+    if (buffer && buffer->data && (buffer->len > 0) && (buffer->channels >= 1) && (buffer->channels <= 2) && (buffer->frequency > 0)) {
+        const int ch = buffer->channels;
+        const int bufferframesize = ch * (int) sizeof (float);
+        const int in_frames = buffer->len / bufferframesize;
+        const int deviceframesize = ctx->device->framesize;
+        const int framesneeded = *len / deviceframesize;
+        const double pitch = ((src->pitch > 0.05f) && (src->pitch < 16.0f)) ? (double) src->pitch : 1.0;
+        const double step = ((double) buffer->frequency * pitch) / (double) ctx->device->frequency;
+
+        if (in_frames <= 0) {
+            src->offset = 0;
+            return AL_TRUE;
+        }
+
+        if ((SDL_fabs(step - 1.0) < 0.000001) && (src->resample_hist_valid == 0) && (src->resample_pos == 0.0)) {
+            if (src->offset >= buffer->len) {
+                src->offset = 0;
+            }
+            {
+                const float *data = buffer->data + (src->offset / sizeof (float));
+                const int framesavail = (buffer->len - src->offset) / bufferframesize;
+                const int mixframes = SDL_min(framesneeded, framesavail);
+                if (mixframes > 0) {
+                    mix_buffer(buffer, src->panning, data, *stream, mixframes);
+                    src->offset += mixframes * bufferframesize;
+                    *len -= mixframes * deviceframesize;
+                    *stream += mixframes * ctx->device->channels;
+                }
+            }
+            processed = (src->offset >= buffer->len);
+            if (processed) {
+                src->offset = 0;
+            }
+        } else {
+            double pos = src->resample_pos;
+            int remaining_out = framesneeded;
+            const ALbuffer *next_buf = NULL;
+            const float *next_data = NULL;
+            int next_frames = 0;
+            SIMDALIGNEDSTRUCT { float samples[256]; } aligned_mix;
+
+            if ((src->offset > 0) && (((int) pos) != (int) (src->offset / bufferframesize))) {
+                pos = (double) (src->offset / bufferframesize);
+                src->resample_hist_valid = 0;
+            }
+            if (pos < 0.0) {
+                pos = 0.0;
+            }
+
+            if (queue && queue->next && ((BufferQueueItem *) queue->next)->buffer) {
+                const ALbuffer *cand = ((BufferQueueItem *) queue->next)->buffer;
+                if (cand->data && (cand->len >= bufferframesize) && (cand->channels == ch)) {
+                    next_buf = cand;
+                }
+            } else if (src->looping && (src->type == AL_STATIC)) {
+                next_buf = buffer;
+            }
+            if (next_buf) {
+                next_data = next_buf->data;
+                next_frames = next_buf->len / bufferframesize;
+            }
+
+            while ((remaining_out > 0) && (pos < (double) in_frames)) {
+                const int chunk_cap = SDL_min(remaining_out, 128);
+                int out_count = 0;
+                float *dst = aligned_mix.samples;
+
+                if (ch == 2) {
+                    while ((out_count < chunk_cap) && (pos < (double) in_frames)) {
+                        const int i1 = (int) pos;
+                        const float t = (float) (pos - (double) i1);
+                        float y0L, y1L, y2L, y3L, y0R, y1R, y2R, y3R;
+                        if ((i1 >= 1) && ((i1 + 2) < in_frames)) {
+                            const float *p = buffer->data + ((i1 - 1) * 2);
+                            y0L = p[0]; y0R = p[1];
+                            y1L = p[2]; y1R = p[3];
+                            y2L = p[4]; y2R = p[5];
+                            y3L = p[6]; y3R = p[7];
+                        } else {
+                            y0L = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 - 1, 0);
+                            y0R = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 - 1, 1);
+                            y1L = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1,     0);
+                            y1R = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1,     1);
+                            y2L = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 1, 0);
+                            y2R = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 1, 1);
+                            y3L = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 2, 0);
+                            y3R = mojoal_fetch_hermite_sample(buffer->data, in_frames, 2, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 2, 1);
+                        }
+                        {
+                            const float c1L = 0.5f * (y2L - y0L);
+                            const float c2L = y0L - 2.5f * y1L + 2.0f * y2L - 0.5f * y3L;
+                            const float c3L = 0.5f * (y3L - y0L) + 1.5f * (y1L - y2L);
+                            const float c1R = 0.5f * (y2R - y0R);
+                            const float c2R = y0R - 2.5f * y1R + 2.0f * y2R - 0.5f * y3R;
+                            const float c3R = 0.5f * (y3R - y0R) + 1.5f * (y1R - y2R);
+                            dst[0] = ((c3L * t + c2L) * t + c1L) * t + y1L;
+                            dst[1] = ((c3R * t + c2R) * t + c1R) * t + y1R;
+                        }
+                        dst += 2;
+                        pos += step;
+                        out_count++;
+                    }
+                } else {
+                    while ((out_count < chunk_cap) && (pos < (double) in_frames)) {
+                        const int i1 = (int) pos;
+                        const float t = (float) (pos - (double) i1);
+                        float y0, y1, y2, y3;
+                        if ((i1 >= 1) && ((i1 + 2) < in_frames)) {
+                            const float *p = buffer->data + (i1 - 1);
+                            y0 = p[0]; y1 = p[1]; y2 = p[2]; y3 = p[3];
+                        } else {
+                            y0 = mojoal_fetch_hermite_sample(buffer->data, in_frames, 1, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 - 1, 0);
+                            y1 = mojoal_fetch_hermite_sample(buffer->data, in_frames, 1, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1,     0);
+                            y2 = mojoal_fetch_hermite_sample(buffer->data, in_frames, 1, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 1, 0);
+                            y3 = mojoal_fetch_hermite_sample(buffer->data, in_frames, 1, next_data, next_frames, src->resample_hist, src->resample_hist_valid, i1 + 2, 0);
+                        }
+                        {
+                            const float c1 = 0.5f * (y2 - y0);
+                            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                            *dst++ = ((c3 * t + c2) * t + c1) * t + y1;
+                        }
+                        pos += step;
+                        out_count++;
+                    }
+                }
+
+                if (out_count > 0) {
+                    mix_buffer(buffer, src->panning, aligned_mix.samples, *stream, out_count);
+                    *len -= out_count * deviceframesize;
+                    *stream += out_count * ctx->device->channels;
+                    remaining_out -= out_count;
+                }
+            }
+
+            if (pos >= (double) in_frames) {
+                mojoal_push_resample_history(src, buffer->data, in_frames, ch);
+                src->resample_pos = pos - (double) in_frames;
+                src->offset = 0;
+                processed = AL_TRUE;
+            } else {
+                src->resample_pos = pos;
+                src->offset = ((ALsizei) ((int) pos)) * bufferframesize;
+                processed = AL_FALSE;
+            }
+        }
+    }
+
+    return processed;
+}
+'@
+        $mixBufPattern = 'static ALboolean mix_source_buffer\(ALCcontext \*ctx, ALsource \*src, BufferQueueItem \*queue, float \*\*stream, int \*len\)[\s\S]*?return processed;\s*\}'
+        if ($mojoText -notmatch $mixBufPattern) {
+            throw "Could not locate mix_source_buffer in $mojoalC"
+        }
+        $mojoText = [regex]::Replace($mojoText, $mixBufPattern, $newMixSourceBuffer.Trim(), 1)
+
+        # Gapless AL_STATIC looping inside mix_source_buffer_queue
+        $oldLoopBlock = @"
+        if (queue == NULL) {  /* nothing else to play? */
+            if (src->looping) {
+                FIXME("looping is supposed to move to AL_INITIAL then immediately to AL_PLAYING, but I'm not sure what side effect this is meant to trigger");
+                if (src->type == AL_STREAMING) {
+                    FIXME("what does looping do with the AL_STREAMING state?");
+                }
+            } else {
+                src->state = AL_STOPPED;
+                keep = ALC_FALSE;
+            }
+            break;  /* nothing else to mix here, so stop. */
+        }
+"@
+        $newLoopBlock = @"
+        if (queue == NULL) {  /* nothing else to play? */
+            if (src->looping) {
+                if ((src->type == AL_STATIC) && (src->buffer != NULL) && (item != NULL)) {
+                    item->buffer = src->buffer;
+                    item->next = NULL;
+                    queue = item;
+                    continue;
+                }
+            } else {
+                src->state = AL_STOPPED;
+                keep = ALC_FALSE;
+            }
+            break;  /* nothing else to mix here, so stop. */
+        }
+"@
+        $mojoText = [regex]::Replace($mojoText, 'if \(queue == NULL\) \{\s*/\* nothing else to play\? \*/[\s\S]*?break;\s*/\* nothing else to mix here, so stop\. \*/\s*\}', $newLoopBlock.Trim(), 1)
+
+        # 3) Fix mono -3 dB panning cut in calculate_channel_gains & alcCreateContext
+        $oldDistAnchor = '/* AL SPEC: ""1. Distance attenuation is calculated first'
+        $newDistGuard = @"
+    /* Centered / unpositioned mono sources (0,0,0) must play at full 0 dB gain (1.0f) just like stereo Inst.ogg! */
+    if (distance <= 0.00001f) {
+        gain = SDL_min(SDL_max(src->gain, src->min_gain), src->max_gain) * ctx->listener.gain;
+        gains[0] = gains[1] = gain;
+        return;
+    }
+
+    /* AL SPEC: ""1. Distance attenuation is calculated first
+"@
+        $mojoText = $mojoText.Replace($oldDistAnchor, $newDistGuard.Trim())
+        $mojoText = $mojoText.Replace("retval->distance_model = AL_INVERSE_DISTANCE_CLAMPED;", "retval->distance_model = AL_NONE;")
+
+        # 4) Open SDL audio with SDL_AUDIO_ALLOW_SAMPLES_CHANGE + soft-knee peak limiter in playback_device_callback
+        $oldOpenAudio = @"
+        device->sdldevice = SDL_OpenAudioDevice(devicename, 0, &desired, NULL, 0);
+        if (!device->sdldevice) {
+            SDL_free(retval->attributes);
+            free_simd_aligned(retval);
+            FIXME("What error do you set for this?");
+            return NULL;
+        }
+        device->channels = 2;
+        device->frequency = freq;
+"@
+        $newOpenAudio = @"
+        {
+            SDL_AudioSpec obtained;
+            SDL_zero(obtained);
+            device->sdldevice = SDL_OpenAudioDevice(devicename, 0, &desired, &obtained, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+            if (!device->sdldevice) {
+                device->sdldevice = SDL_OpenAudioDevice(devicename, 0, &desired, NULL, 0);
+            }
+            if (!device->sdldevice) {
+                SDL_free(retval->attributes);
+                free_simd_aligned(retval);
+                return NULL;
+            }
+            device->channels = 2;
+            device->frequency = (obtained.freq > 0) ? obtained.freq : freq;
+        }
+"@
+        $mojoText = [regex]::Replace($mojoText, 'device->sdldevice = SDL_OpenAudioDevice\(devicename, 0, &desired, NULL, 0\);[\s\S]*?device->channels = 2;\s*device->frequency = freq;', $newOpenAudio.Trim(), 1)
+
+        $oldCallbackEnd = @"
+            if (device->connected) {
+                mix_context(ctx, (float *) stream, len);
+            } else {
+                mix_disconnected_context(ctx);
+            }
+        }
+    }
+}
+"@
+        $newCallbackEnd = @"
+            if (device->connected) {
+                mix_context(ctx, (float *) stream, len);
+            } else {
+                mix_disconnected_context(ctx);
+            }
+        }
+    }
+
+    /* Transparent soft-knee studio limiter above +/-0.90f so summed Inst + Voices + SFX never hard-clips HDMI */
+    if (device->connected && (len >= (int) sizeof (float))) {
+        float *fstream = (float *) stream;
+        const int total_samples = len / (int) sizeof (float);
+        int s;
+        for (s = 0; s < total_samples; ++s) {
+            const float x = fstream[s];
+            if (x > 0.90f) {
+                const float ex = x - 0.90f;
+                fstream[s] = 0.90f + (0.10f * (ex / (0.10f + ex)));
+            } else if (x < -0.90f) {
+                const float ex = -x - 0.90f;
+                fstream[s] = -(0.90f + (0.10f * (ex / (0.10f + ex))));
+            }
+        }
+    }
+}
+"@
+        $mojoText = [regex]::Replace($mojoText, 'if \(device->connected\) \{\s*mix_context\(ctx, \(float \*\) stream, len\);\s*\} else \{\s*mix_disconnected_context\(ctx\);\s*\}\s*\}\s*\}\s*\}', $newCallbackEnd.Trim(), 1)
+
+        # 5) Disable SDL_NewAudioStream creation in set_source_static_buffer & alSourceQueueBuffers and init resampler fields
+        $mojoText = $mojoText.Replace("if (buffer && (ctx->device->frequency != buffer->frequency)) {", "if (0 && buffer && (ctx->device->frequency != buffer->frequency)) {")
+        $mojoText = $mojoText.Replace("if (ctx->device->frequency != queue_frequency) {", "if (0 && (ctx->device->frequency != queue_frequency)) {")
+
+        $mojoText = $mojoText.Replace(
+            "src->queue_channels = 0;`r`n        src->queue_frequency = 0;",
+            "src->queue_channels = 0;`r`n        src->queue_frequency = 0;`r`n        src->offset = 0;`r`n        src->offset_latched = AL_FALSE;`r`n        src->resample_pos = 0.0;`r`n        src->resample_hist_valid = 0;`r`n        SDL_zero(src->resample_hist);"
+        )
+        $mojoText = $mojoText.Replace(
+            "src->queue_channels = 0;`n        src->queue_frequency = 0;",
+            "src->queue_channels = 0;`n        src->queue_frequency = 0;`n        src->offset = 0;`n        src->offset_latched = AL_FALSE;`n        src->resample_pos = 0.0;`n        src->resample_hist_valid = 0;`n        SDL_zero(src->resample_hist);"
+        )
+
+        $mojoText = $mojoText.Replace(
+            "src->queue_frequency = 0;`r`n`r`n            source_release_buffer_queue(ctx, src);",
+            "src->queue_frequency = 0;`r`n            src->resample_pos = 0.0;`r`n            src->resample_hist_valid = 0;`r`n`r`n            source_release_buffer_queue(ctx, src);"
+        )
+        $mojoText = $mojoText.Replace(
+            "src->queue_frequency = 0;`n`n            source_release_buffer_queue(ctx, src);",
+            "src->queue_frequency = 0;`n            src->resample_pos = 0.0;`n            src->resample_hist_valid = 0;`n`n            source_release_buffer_queue(ctx, src);"
+        )
+
+        $mojoText = $mojoText.Replace(
+            "src->queue_frequency = queue_frequency;`r`n        src->stream = stream;",
+            "src->queue_frequency = queue_frequency;`r`n        src->stream = stream;`r`n        src->resample_pos = 0.0;`r`n        src->resample_hist_valid = 0;"
+        )
+        $mojoText = $mojoText.Replace(
+            "src->queue_frequency = queue_frequency;`n        src->stream = stream;",
+            "src->queue_frequency = queue_frequency;`n        src->stream = stream;`n        src->resample_pos = 0.0;`n        src->resample_hist_valid = 0;"
+        )
+
+        $mojoText = $mojoText.Replace(
+            "} else if (src->state != AL_PAUSED) {`r`n            src->offset = 0;",
+            "} else if (src->state != AL_PAUSED) {`r`n            src->offset = 0;`r`n            src->resample_pos = 0.0;`r`n            src->resample_hist_valid = 0;"
+        )
+        $mojoText = $mojoText.Replace(
+            "} else if (src->state != AL_PAUSED) {`n            src->offset = 0;",
+            "} else if (src->state != AL_PAUSED) {`n            src->offset = 0;`n            src->resample_pos = 0.0;`n            src->resample_hist_valid = 0;"
+        )
+
+        # 6) Exact sub-sample AL_SEC_OFFSET / AL_SAMPLE_OFFSET / AL_BYTE_OFFSET helpers
         $offsetHelpers = @'
 static void mojoal_set_source_offset(ALCcontext *ctx, ALsource *src, ALenum param, double val)
 {
@@ -637,31 +1204,34 @@ static void mojoal_set_source_offset(ALCcontext *ctx, ALsource *src, ALenum para
         const ALbuffer *buf = src->buffer;
         if ((buf->channels > 0) && (buf->frequency > 0) && (buf->len > 0)) {
             const int int_fs = buf->channels * (int) sizeof (float);
+            const int in_frames = buf->len / int_fs;
             const int caller_bps = (buf->bits > 0) ? (buf->bits / 8) : (int) sizeof (float);
             const int caller_fs = buf->channels * caller_bps;
+            double exact_frame = 0.0;
             ALint frame = 0;
             ALsizei byte_off = 0;
 
             if (param == AL_SEC_OFFSET) {
-                frame = (ALint) (val * (double) buf->frequency);
+                exact_frame = val * (double) buf->frequency;
             } else if (param == AL_SAMPLE_OFFSET) {
-                frame = (ALint) val;
+                exact_frame = val;
             } else if (param == AL_BYTE_OFFSET) {
-                frame = (caller_fs > 0) ? ((ALint) val / caller_fs) : 0;
+                exact_frame = (caller_fs > 0) ? (val / (double) caller_fs) : 0.0;
             }
 
-            if (frame < 0) {
-                frame = 0;
+            if (exact_frame < 0.0) exact_frame = 0.0;
+            if ((in_frames > 0) && (exact_frame >= (double) in_frames)) {
+                exact_frame = (double) (in_frames - 1);
             }
+            frame = (ALint) exact_frame;
             byte_off = (ALsizei) (frame * int_fs);
-            if (byte_off >= buf->len) {
-                byte_off = (buf->len >= int_fs) ? (buf->len - int_fs) : 0;
-            }
 
             if (src->stream) {
                 SDL_AudioStreamClear(src->stream);
             }
             src->offset = byte_off;
+            src->resample_pos = exact_frame;
+            src->resample_hist_valid = 0;
             if ((src->state != AL_PLAYING) && (src->state != AL_PAUSED)) {
                 src->offset_latched = AL_TRUE;
             }
@@ -669,6 +1239,8 @@ static void mojoal_set_source_offset(ALCcontext *ctx, ALsource *src, ALenum para
     } else if (src->type == AL_STREAMING) {
         if ((val == 0.0) && (src->state != AL_PLAYING)) {
             src->offset = 0;
+            src->resample_pos = 0.0;
+            src->resample_hist_valid = 0;
             if (src->stream) {
                 SDL_AudioStreamClear(src->stream);
             }
@@ -689,32 +1261,22 @@ static void mojoal_get_source_offset(ALCcontext *ctx, ALsource *src, ALenum para
             const ALbuffer *buf = src->buffer;
             if ((buf->channels > 0) && (buf->frequency > 0) && (buf->len > 0)) {
                 const int int_fs = buf->channels * (int) sizeof (float);
+                const int in_frames = buf->len / int_fs;
                 const int caller_bps = (buf->bits > 0) ? (buf->bits / 8) : (int) sizeof (float);
-                int cur_bytes = (int) src->offset;
+                double cur_frames = (src->resample_pos > 0.0) ? src->resample_pos : ((double) src->offset / (double) int_fs);
+                if (cur_frames < 0.0) cur_frames = 0.0;
+                if (cur_frames > (double) in_frames) cur_frames = (double) in_frames;
 
-                if (src->stream && ctx->device && (ctx->device->frequency > 0)) {
-                    const int avail_out = SDL_AudioStreamAvailable(src->stream);
-                    if (avail_out > 0) {
-                        const int avail_frames = avail_out / int_fs;
-                        const int unconsumed_in = (int) (((double) avail_frames * (double) buf->frequency) / (double) ctx->device->frequency);
-                        cur_bytes -= unconsumed_in * int_fs;
-                    }
-                }
-                if (cur_bytes < 0) {
-                    cur_bytes = 0;
-                }
-                if (cur_bytes > buf->len) {
-                    cur_bytes = buf->len;
-                }
-
-                sample_off = (ALint) (cur_bytes / int_fs);
+                sample_off = (ALint) cur_frames;
                 byte_off = sample_off * buf->channels * caller_bps;
-                sec_off = (double) sample_off / (double) buf->frequency;
+                sec_off = cur_frames / (double) buf->frequency;
             }
         } else if ((src->type == AL_STREAMING) && (src->queue_channels > 0) && (src->queue_frequency > 0)) {
             const int int_fs = src->queue_channels * (int) sizeof (float);
             int caller_bps = 2;
-            Sint64 total_int_bytes = 0;
+            Sint64 processed_frames = 0;
+            double cur_buf_frames = 0.0;
+            double total_frames = 0.0;
             BufferQueueItem *item;
 
             obtain_newly_queued_buffers(&src->buffer_queue);
@@ -722,7 +1284,7 @@ static void mojoal_get_source_offset(ALCcontext *ctx, ALsource *src, ALenum para
             obtain_newly_queued_buffers(&src->buffer_queue_processed);
             for (item = src->buffer_queue_processed.head; item != NULL; item = (BufferQueueItem *) item->next) {
                 if (item->buffer) {
-                    total_int_bytes += (Sint64) item->buffer->len;
+                    processed_frames += (Sint64) (item->buffer->len / int_fs);
                     if (item->buffer->bits > 0) {
                         caller_bps = item->buffer->bits / 8;
                     }
@@ -734,22 +1296,13 @@ static void mojoal_get_source_offset(ALCcontext *ctx, ALsource *src, ALenum para
                 caller_bps = src->buffer_queue.head->buffer->bits / 8;
             }
 
-            total_int_bytes += (Sint64) src->offset;
-            if (src->stream && ctx->device && (ctx->device->frequency > 0)) {
-                const int avail_out = SDL_AudioStreamAvailable(src->stream);
-                if (avail_out > 0) {
-                    const int avail_frames = avail_out / int_fs;
-                    const Sint64 unconsumed_in = (Sint64) (((double) avail_frames * (double) src->queue_frequency) / (double) ctx->device->frequency);
-                    total_int_bytes -= unconsumed_in * (Sint64) int_fs;
-                }
-            }
-            if (total_int_bytes < 0) {
-                total_int_bytes = 0;
-            }
+            cur_buf_frames = (src->resample_pos > 0.0) ? src->resample_pos : ((double) src->offset / (double) int_fs);
+            total_frames = (double) processed_frames + cur_buf_frames;
+            if (total_frames < 0.0) total_frames = 0.0;
 
-            sample_off = (ALint) (total_int_bytes / (Sint64) int_fs);
+            sample_off = (ALint) total_frames;
             byte_off = sample_off * src->queue_channels * caller_bps;
-            sec_off = (double) sample_off / (double) src->queue_frequency;
+            sec_off = total_frames / (double) src->queue_frequency;
         }
     }
     SDL_AtomicUnlock(&src->lock);
@@ -770,7 +1323,6 @@ void alSourcefv(ALuint name, ALenum param, const ALfloat *values)
 '@
         $mojoText = $mojoText.Replace("void alSourcefv(ALuint name, ALenum param, const ALfloat *values)", $offsetHelpers.Trim())
 
-        # Replace the 4 FIXME("offsets") blocks in alSourcefv, alSourceiv, alGetSourcefv, alGetSourceiv:
         $reSetOffsets = '(void alSource[fi]v\([\s\S]*?case AL_SEC_OFFSET:\s*case AL_SAMPLE_OFFSET:\s*case AL_BYTE_OFFSET:\s*)FIXME\("offsets"\);\s*break;'
         $mojoText = [regex]::Replace($mojoText, $reSetOffsets, '$1mojoal_set_source_offset(ctx, src, param, (double) *values); return;')
 
@@ -780,26 +1332,25 @@ void alSourcefv(ALuint name, ALenum param, const ALfloat *values)
         $reGetIntOffsets = '(void alGetSourceiv\([\s\S]*?case AL_SEC_OFFSET:\s*case AL_SAMPLE_OFFSET:\s*case AL_BYTE_OFFSET:\s*)FIXME\("offsets"\);\s*break;[^\r\n]*'
         $mojoText = [regex]::Replace($mojoText, $reGetIntOffsets, '$1mojoal_get_source_offset(ctx, src, param, NULL, values); return;')
 
-        # Also clear resampler stream & latched offset on source_stop and source_rewind:
         $mojoText = $mojoText.Replace(
             "source_mark_all_buffers_processed(src);`n            src->state = AL_STOPPED;",
-            "source_mark_all_buffers_processed(src);`n            src->state = AL_STOPPED;`n            src->offset = 0;`n            src->offset_latched = AL_FALSE;`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+            "source_mark_all_buffers_processed(src);`n            src->state = AL_STOPPED;`n            src->offset = 0;`n            src->offset_latched = AL_FALSE;`n            src->resample_pos = 0.0;`n            src->resample_hist_valid = 0;`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
         )
         $mojoText = $mojoText.Replace(
             "source_mark_all_buffers_processed(src);`r`n            src->state = AL_STOPPED;",
-            "source_mark_all_buffers_processed(src);`r`n            src->state = AL_STOPPED;`r`n            src->offset = 0;`r`n            src->offset_latched = AL_FALSE;`r`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+            "source_mark_all_buffers_processed(src);`r`n            src->state = AL_STOPPED;`r`n            src->offset = 0;`r`n            src->offset_latched = AL_FALSE;`r`n            src->resample_pos = 0.0;`r`n            src->resample_hist_valid = 0;`r`n            if (src->stream) { SDL_AudioStreamClear(src->stream); }"
         )
         $mojoText = $mojoText.Replace(
             "src->state = AL_INITIAL;`n        src->offset = 0;",
-            "src->state = AL_INITIAL;`n        src->offset = 0;`n        src->offset_latched = AL_FALSE;`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+            "src->state = AL_INITIAL;`n        src->offset = 0;`n        src->offset_latched = AL_FALSE;`n        src->resample_pos = 0.0;`n        src->resample_hist_valid = 0;`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
         )
         $mojoText = $mojoText.Replace(
             "src->state = AL_INITIAL;`r`n        src->offset = 0;",
-            "src->state = AL_INITIAL;`r`n        src->offset = 0;`r`n        src->offset_latched = AL_FALSE;`r`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
+            "src->state = AL_INITIAL;`r`n        src->offset = 0;`r`n        src->offset_latched = AL_FALSE;`r`n        src->resample_pos = 0.0;`r`n        src->resample_hist_valid = 0;`r`n        if (src->stream) { SDL_AudioStreamClear(src->stream); }"
         )
 
         [System.IO.File]::WriteAllText($mojoalC, $mojoText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $mojoalC -> implemented AL_SEC_OFFSET, AL_SAMPLE_OFFSET, and AL_BYTE_OFFSET (get & set)"
+        Write-Host "[Patched] $mojoalC -> 4-point Hermite cubic resampler + AL_PITCH + 0 dB mono vocal balance + soft-knee limiter + AL offsets"
     }
 }
 
@@ -812,11 +1363,11 @@ if (Test-Path $oalBindingsCpp) {
     Write-Host "[Patched] $oalBindingsCpp -> zero-initialized stack return variables in lime_al_get_sourcef/i"
 }
 
-# 6d. Patch SDL_winrtapp_direct3d.cpp:
+# 6d. Patch SDL_winrtapp_direct3d.cpp & SDL_winrtvideo.cpp:
 #     - Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
 #       navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
-#     - Request 120Hz SDR HDMI display mode via HdmiDisplayInformation on Xbox Series X|S when connected
-#       to a 120Hz TV/monitor (UWP apps on Xbox otherwise default HDMI output down to 60Hz).
+#     - Switch Xbox Series X|S HDMI output to 120Hz SDR AFTER CoreWindow->Activate() (in OnAppActivated + Run + OnResuming),
+#       WITHOUT rejecting HDR-capable 120Hz TVs/monitors (IsSmpte2084Supported == true still supports SDR via HdmiDisplayHdrOption::None!)
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
@@ -853,71 +1404,280 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    $hintAnchor = 'SDL_AddHintCallback(SDL_HINT_ORIENTATIONS, WINRT_SetDisplayOrientationsPreference, NULL);'
-    if ($appText.Contains($hintAnchor) -and -not $appText.Contains("HdmiDisplayInformation::GetForCurrentView")) {
-        $hdmi120Block = @'
-    SDL_AddHintCallback(SDL_HINT_ORIENTATIONS, WINRT_SetDisplayOrientationsPreference, NULL);
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V2")) {
+        $runAnchor = @"
+void SDL_WinRTApp::Run()
+{
+    SDL_SetMainReady();
+"@
+        $hdmi120V2Run = @'
+/* PSYCH_UWP_HDMI_120HZ_V2 */
+extern "C" {
+volatile int WINRT_ActiveRefreshRateHz = 60;
+}
 
 #if NTDDI_VERSION >= NTDDI_WIN10
+static void WINRT_UpdateSDLDisplayRefreshRate(int hz)
+{
+    WINRT_ActiveRefreshRateHz = hz;
+    SDL_VideoDevice *videodev = SDL_GetVideoDevice();
+    if (videodev && videodev->num_displays > 0) {
+        for (int i = 0; i < videodev->num_displays; ++i) {
+            videodev->displays[i].desktop_mode.refresh_rate = hz;
+            videodev->displays[i].current_mode.refresh_rate = hz;
+        }
+    }
+}
+
+static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(int skipRank)
+{
     try {
         auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
-        if (hdmi != nullptr) {
-            auto cur = hdmi->GetCurrentDisplayMode();
-            if (cur != nullptr && cur->RefreshRate < 118.0) {
-                Windows::Graphics::Display::Core::HdmiDisplayMode^ bestMode = nullptr;
-                int bestScore = -1;
-                auto modes = hdmi->GetSupportedDisplayModes();
-                for (unsigned int i = 0; i < modes->Size; ++i) {
-                    auto m = modes->GetAt(i);
-                    if (m == nullptr) continue;
-                    if (m->RefreshRate < 118.0 || m->RefreshRate > 121.0) continue;
-                    if (m->IsSmpte2084Supported) continue;
-                    int score = 0;
-                    if (m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
-                        m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
-                        score += 10000;
-                    } else if (m->ResolutionHeightInRawPixels >= 1080) {
-                        score += (int)m->ResolutionHeightInRawPixels;
+        if (hdmi == nullptr) return nullptr;
+        auto cur = hdmi->GetCurrentDisplayMode();
+        if (cur != nullptr && cur->RefreshRate >= 118.0) {
+            WINRT_UpdateSDLDisplayRefreshRate(120);
+            return nullptr;
+        }
+
+        auto modes = hdmi->GetSupportedDisplayModes();
+        if (modes == nullptr || modes->Size == 0) return nullptr;
+
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ best1 = nullptr;
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ best2 = nullptr;
+        int score1 = -1;
+        int score2 = -1;
+
+        for (unsigned int i = 0; i < modes->Size; ++i) {
+            auto m = modes->GetAt(i);
+            if (m == nullptr) continue;
+            if (m->StereoEnabled) continue;
+            if (m->RefreshRate < 118.0 || m->RefreshRate > 121.0) continue;
+
+            int score = 0;
+            if (m->IsSdrLuminanceSupported) score += 50000;
+            if (cur != nullptr &&
+                m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
+                m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
+                score += 20000;
+            } else if (m->ResolutionHeightInRawPixels >= 1080) {
+                score += (int)m->ResolutionHeightInRawPixels * 2;
+            } else {
+                score += (int)m->ResolutionHeightInRawPixels;
+            }
+            if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) score += 600;
+            if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) score += 400;
+            if (m->BitsPerPixel == 24) score += 100;
+            else score += (int)m->BitsPerPixel;
+            if (m->RefreshRate >= 119.95) score += 5;
+
+            if (score > score1) {
+                score2 = score1;
+                best2 = best1;
+                score1 = score;
+                best1 = m;
+            } else if (score > score2) {
+                score2 = score;
+                best2 = m;
+            }
+        }
+
+        auto chosen = (skipRank == 0) ? best1 : best2;
+        if (chosen != nullptr) {
+            return hdmi->RequestSetCurrentDisplayModeAsync(
+                chosen,
+                Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
+            );
+        }
+    } catch (...) {}
+    return nullptr;
+}
+
+static Windows::Foundation::IAsyncOperation<bool>^ g_pendingHdmiOp = nullptr;
+
+static void WINRT_WaitAndVerify120HzBeforeMain()
+{
+    try {
+        CoreWindow^ win = CoreWindow::GetForCurrentThread();
+        if (win != nullptr && g_pendingHdmiOp == nullptr) {
+            g_pendingHdmiOp = WINRT_StartBest120HzRequest(0);
+        }
+        if (win != nullptr && g_pendingHdmiOp != nullptr) {
+            ULONGLONG t0 = GetTickCount64();
+            while (g_pendingHdmiOp->Status == Windows::Foundation::AsyncStatus::Started &&
+                   (GetTickCount64() - t0) < 1800) {
+                win->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+                Sleep(4);
+            }
+            bool ok = false;
+            if (g_pendingHdmiOp->Status == Windows::Foundation::AsyncStatus::Completed) {
+                try { ok = g_pendingHdmiOp->GetResults(); } catch (...) {}
+            }
+            g_pendingHdmiOp = nullptr;
+
+            if (!ok) {
+                auto retryOp = WINRT_StartBest120HzRequest(1);
+                if (retryOp != nullptr) {
+                    ULONGLONG t1 = GetTickCount64();
+                    while (retryOp->Status == Windows::Foundation::AsyncStatus::Started &&
+                           (GetTickCount64() - t1) < 1800) {
+                        win->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+                        Sleep(4);
                     }
-                    score += (int)m->BitsPerPixel;
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestMode = m;
-                    }
-                }
-                if (bestMode != nullptr) {
-                    hdmi->RequestSetCurrentDisplayModeAsync(
-                        bestMode,
-                        Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
-                    );
                 }
             }
         }
-    } catch (...) {
-    }
+        auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+        if (hdmi != nullptr) {
+            auto cur = hdmi->GetCurrentDisplayMode();
+            if (cur != nullptr && cur->RefreshRate >= 118.0) {
+                WINRT_UpdateSDLDisplayRefreshRate(120);
+            }
+        }
+    } catch (...) {}
+}
+#endif
+
+void SDL_WinRTApp::Run()
+{
+#if NTDDI_VERSION >= NTDDI_WIN10
+    WINRT_WaitAndVerify120HzBeforeMain();
+#endif
+    SDL_SetMainReady();
+'@
+        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V2Run.Trim(), 1)
+
+        $oldAppActivated = @"
+void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivatedEventArgs^ args)
+{
+    CoreWindow::GetForCurrentThread()->Activate();
+}
+"@
+        $newAppActivated = @'
+void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivatedEventArgs^ args)
+{
+    CoreWindow::GetForCurrentThread()->Activate();
+#if NTDDI_VERSION >= NTDDI_WIN10
+    try {
+        if (g_pendingHdmiOp == nullptr) {
+            g_pendingHdmiOp = WINRT_StartBest120HzRequest(0);
+        }
+    } catch (...) {}
+#endif
+}
+'@
+        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::OnAppActivated\(CoreApplicationView\^\s+applicationView,\s+IActivatedEventArgs\^\s+args\)\s*\{\s*CoreWindow::GetForCurrentThread\(\)->Activate\(\);\s*\}', $newAppActivated.Trim(), 1)
+
+        $oldResuming = 'SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);'
+        $newResuming = @'
+SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
+#if NTDDI_VERSION >= NTDDI_WIN10
+    try {
+        auto op = WINRT_StartBest120HzRequest(0);
+        if (op != nullptr) {
+            op->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+                [](Windows::Foundation::IAsyncOperation<bool>^ info, Windows::Foundation::AsyncStatus st) {
+                    if (st == Windows::Foundation::AsyncStatus::Completed) {
+                        try {
+                            if (info->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(120);
+                        } catch (...) {}
+                    }
+                });
+        }
+    } catch (...) {}
 #endif
 '@
-        $appText = $appText.Replace($hintAnchor, $hdmi120Block.Trim())
+        $appText = $appText.Replace($oldResuming, $newResuming.Trim())
         $appModified = $true
     }
 
     if ($appModified) {
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + Xbox 120Hz HdmiDisplayInformation request"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + post-Activate SDR/HDR-capable 120Hz HDMI mode switch"
+    }
+}
+
+$sdlWinrtVideoCpp = Join-Path $limeRoot "project\lib\sdl\src\video\winrt\SDL_winrtvideo.cpp"
+if (Test-Path $sdlWinrtVideoCpp) {
+    $vidText = [System.IO.File]::ReadAllText($sdlWinrtVideoCpp)
+    if (-not $vidText.Contains("WINRT_ActiveRefreshRateHz")) {
+        $vidText = $vidText.Replace(
+            'extern "C"',
+            'extern "C" volatile int WINRT_ActiveRefreshRateHz;' + "`r`n" + 'extern "C"'
+        )
+        $oldModeCopy = 'WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);'
+        $newModeCopy = @'
+WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
+        if (WINRT_ActiveRefreshRateHz >= 118) {
+            display.desktop_mode.refresh_rate = 120;
+        }
+'@
+        $vidText = $vidText.Replace($oldModeCopy, $newModeCopy.Trim())
+        [System.IO.File]::WriteAllText($sdlWinrtVideoCpp, $vidText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlWinrtVideoCpp -> propagate 120Hz HDMI refresh rate to SDL_DisplayMode"
     }
 }
 
 # 6e. Patch SDLApplication.cpp:
-#     Replace SDL_Delay(1) (~15.625ms scheduler quantum on UWP without timeBeginPeriod(1)) with
-#     QPC sub-millisecond frame pacing so 120 FPS (8.333ms) and 60 FPS (16.667ms) run with exact timing!
+#     - Replace SDL_Delay(1) (~15.625ms scheduler quantum on UWP) with QPC sub-millisecond frame pacing
+#     - When Xbox HDMI is running at 120Hz and target framerate is ~120 FPS, engage hardware 120Hz vblank sync
+#       (SDL_GL_SetSwapInterval(1) + safety lead) so QPC crystal drift never drops 120Hz down to 60 FPS!
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if (-not $sdlAppText.Contains("qpcDeltaCarry")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V2")) {
         $sdlAppText = $sdlAppText.Replace(
             "#include <system/System.h>",
-            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`n#endif"
+            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nextern `"C`" volatile int WINRT_ActiveRefreshRateHz;`r`nstatic bool g_winrtSwap120Active = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V2 */"
         )
+
+        $oldSetFrameRate = @"
+	void SDLApplication::SetFrameRate (double frameRate) {
+
+		if (frameRate > 0) {
+
+			framePeriod = 1000.0 / frameRate;
+
+		} else {
+
+			framePeriod = 1000.0;
+
+		}
+
+	}
+"@
+        $newSetFrameRate = @'
+	void SDLApplication::SetFrameRate (double frameRate) {
+
+		if (frameRate > 0) {
+
+			framePeriod = 1000.0 / frameRate;
+
+		} else {
+
+			framePeriod = 1000.0;
+
+		}
+
+		#ifdef HX_WINRT
+		if (WINRT_ActiveRefreshRateHz >= 118 && frameRate >= 118.0 && frameRate <= 122.0) {
+			if (!g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
+				SDL_GL_SetSwapInterval (1);
+				g_winrtSwap120Active = true;
+			}
+			framePeriod = 7.90;
+		} else {
+			if (g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
+				SDL_GL_SetSwapInterval (0);
+				g_winrtSwap120Active = false;
+			}
+		}
+		#endif
+
+	}
+'@
+        $sdlAppText = [regex]::Replace($sdlAppText, 'void\s+SDLApplication::SetFrameRate\s*\(double\s+frameRate\)\s*\{[\s\S]*?framePeriod\s*=\s*1000\.0;\s*\}\s*\}', $newSetFrameRate.Trim(), 1)
+
         $winrtUpdateBlock = @'
 	bool SDLApplication::Update () {
 
@@ -952,6 +1712,14 @@ if (Test-Path $sdlAppCpp) {
 				qpcLast = SDL_GetPerformanceCounter ();
 				qpcNext = (double)qpcLast;
 				return active;
+			}
+
+			/* Re-apply SwapInterval(1) if SetFrameRate(120) was called before GL context was ready */
+			if (WINRT_ActiveRefreshRateHz >= 118 && framePeriod >= 7.80 && framePeriod <= 8.50) {
+				if (!g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
+					SDL_GL_SetSwapInterval (1);
+					g_winrtSwap120Active = true;
+				}
 			}
 
 			const double ticksPerMs = (double)qpcFreq / 1000.0;
@@ -1024,7 +1792,7 @@ if (Test-Path $sdlAppCpp) {
             $winrtUpdateBlock.Trim()
         )
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> QPC sub-millisecond frame limiter enabled on HX_WINRT"
+        Write-Host "[Patched] $sdlAppCpp -> QPC sub-millisecond frame limiter + 120Hz hardware vblank lock on HX_WINRT"
     }
 }
 
@@ -1490,3 +2258,7 @@ if errorlevel 1 exit /b 1
 }
 
 Write-Host "UWP / Xbox Series toolchain patching complete!"
+$sysPatchScript = Join-Path $PSScriptRoot "patch-hxcpp-sys.ps1"
+if (Test-Path $sysPatchScript) {
+    & $sysPatchScript
+}
