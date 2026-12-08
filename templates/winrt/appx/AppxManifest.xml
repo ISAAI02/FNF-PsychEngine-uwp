@@ -72,8 +72,6 @@
               <uap:FileType>.mp3</uap:FileType>
               <uap:FileType>.wav</uap:FileType>
               <uap:FileType>.flac</uap:FileType>
-              <uap:FileType>.ttf</uap:FileType>
-              <uap:FileType>.otf</uap:FileType>
               <uap:FileType>.lua</uap:FileType>
               <uap:FileType>.hx</uap:FileType>
               <uap:FileType>.hxs</uap:FileType>
@@ -93,10 +91,6 @@
               <uap:FileType>.toml</uap:FileType>
               <uap:FileType>.yaml</uap:FileType>
               <uap:FileType>.yml</uap:FileType>
-              <uap:FileType>.dat</uap:FileType>
-              <uap:FileType>.bin</uap:FileType>
-              <uap:FileType>.md</uap:FileType>
-              <uap:FileType>.log</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
@@ -106,7 +100,7 @@
 
   <Capabilities>
     <Capability Name="internetClient" />
-    <rescap:Capability Name="broadFileSystemAccess" />
     <uap:Capability Name="removableStorage" />
+    <rescap:Capability Name="broadFileSystemAccess" />
   </Capabilities>
 </Package>
