@@ -41,12 +41,22 @@ if (-not (Test-Path $fileCpp)) {
 #      _hx_std_sys_file_type(GetFileAttributesExFromAppW)
 # ============================================================================
 $sysText = [System.IO.File]::ReadAllText($sysCpp)
+if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -and -not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
+    if (Test-Path (Join-Path $hxcppRoot ".git")) {
+        & git -C $hxcppRoot checkout -- "src/hx/libs/std/Sys.cpp"
+        Write-Host "[Reset] Restored clean Sys.cpp from git before applying V2 patch"
+        $sysText = [System.IO.File]::ReadAllText($sysCpp)
+    } else {
+        $sysText = $sysText.Replace("#include <fileapifromapp.h>", "#include <windows.h>`r`n#include <fileapifromapp.h>")
+    }
+}
 $sysModified = $false
 
-if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER")) {
+if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
     $sysHelper = @'
 #include <string>
 #ifdef HX_WINRT
+#include <windows.h>
 #include <fileapifromapp.h>
 #include <stdint.h>
 static std::wstring hx_winrt_norm_path(const wchar_t *wpath)
@@ -69,14 +79,19 @@ static time_t hx_winrt_filetime_to_timet(const FILETIME &ft)
    return (time_t)((ticks - EPOCH_DIFF) / 10000000ULL);
 }
 #endif
-// PSYCH_UWP_FROMAPP_SYS_HELPER
+// PSYCH_UWP_FROMAPP_SYS_V2
 '@
-    $anchor = "#include <hx/OS.h>"
-    if (-not $sysText.Contains($anchor)) {
-        throw "Could not find #include <hx/OS.h> in $sysCpp"
+    $anchor = "#include <locale.h>"
+    if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER")) {
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_HELPER", "// PSYCH_UWP_FROMAPP_SYS_V2")
+        $sysModified = $true
+    } elseif ($sysText.Contains($anchor)) {
+        $idx = $sysText.IndexOf($anchor)
+        $sysText = $sysText.Substring(0, $idx + $anchor.Length) + "`r`n" + $sysHelper + $sysText.Substring($idx + $anchor.Length)
+        $sysModified = $true
+    } else {
+        throw "Could not find #include <locale.h> in $sysCpp"
     }
-    $sysText = $sysText.Replace($anchor, "$anchor`r`n$sysHelper")
-    $sysModified = $true
 }
 
 if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_READ_DIR")) {
