@@ -519,7 +519,7 @@ struct PlayerSlot {
 				}
 			}
 			LeaveCriticalSection(&g_d3dLock);
-			if (mappedOk || mapHr != DXGI_ERROR_WASSTILLDRAWING) break;
+			if (mappedOk || mapHr != DXGI_ERROR_WAS_STILL_DRAWING) break;
 			Sleep(1);
 		}
 
