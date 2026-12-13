@@ -1319,6 +1319,8 @@ class Video extends Bitmap
 
 			frameBufferBytes = Bytes.alloc(width * height * 4);
 			frameTypedArray = UInt8Array.fromBytes(frameBufferBytes);
+			UWPVideoBackend.setSwapRB(uwpId, TextureBase.__supportsBGRA == false);
+			cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
 		}
 
 		onFormatSetup.dispatch();

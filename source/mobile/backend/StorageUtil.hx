@@ -3043,6 +3043,7 @@ class StorageUtil
 			backend.Mods.pushGlobalMods();
 			backend.Mods.loadTopMod();
 			backend.Language.reloadPhrases();
+			backend.WeekData.prewarmWeekFilesAsync();
 			return true;
 		}
 		return false;

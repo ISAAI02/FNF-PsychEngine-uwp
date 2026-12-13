@@ -29,6 +29,7 @@ class WeekData {
 	{
 		parsedWeekFileCache.clear();
 	}
+	private static var _prewarmStarted:Bool = false;
 	public var folder:String = '';
 
 	// JSON variables
@@ -67,14 +68,80 @@ class WeekData {
 		return weekFile;
 	}
 
-	// HELP: Is there any way to convert a WeekFile to WeekData without having to put all variables there manually? I'm kind of a noob in haxe lmao
 	public function new(weekFile:WeekFile, fileName:String) {
-		// here ya go - MiguelItsOut
-		for (field in Reflect.fields(weekFile))
-			if(Reflect.fields(this).contains(field)) // Reflect.hasField() won't fucking work :/
-				Reflect.setProperty(this, field, Reflect.getProperty(weekFile, field));
+		this.songs = weekFile.songs;
+		this.weekCharacters = weekFile.weekCharacters;
+		this.weekBackground = weekFile.weekBackground;
+		this.weekBefore = weekFile.weekBefore;
+		this.storyName = weekFile.storyName;
+		this.weekName = weekFile.weekName;
+		this.startUnlocked = weekFile.startUnlocked;
+		this.hiddenUntilUnlocked = weekFile.hiddenUntilUnlocked;
+		this.hideStoryMode = weekFile.hideStoryMode;
+		this.hideFreeplay = weekFile.hideFreeplay;
+		this.difficulties = weekFile.difficulties;
 
 		this.fileName = fileName;
+	}
+
+	public static function prewarmWeekFilesAsync():Void
+	{
+		#if (winrt && MODS_ALLOWED && target.threaded)
+		if (_prewarmStarted)
+			return;
+		_prewarmStarted = true;
+
+		sys.thread.Thread.create(function()
+		{
+			try
+			{
+				var dirs:Array<String> = [Paths.mods()];
+				for (mod in Mods.parseList().enabled)
+					dirs.push(Paths.mods(mod + '/'));
+
+				for (dir in dirs)
+				{
+					try
+					{
+						var weekDir:String = dir + 'weeks/';
+						if (!Paths.fastExists(weekDir))
+							continue;
+
+						var listFile:String = weekDir + 'weekList.txt';
+						if (Paths.fastExists(listFile))
+						{
+							var listTxt:String = Paths.getCachedText(listFile);
+							if (listTxt != null)
+							{
+								for (line in listTxt.split('\n'))
+								{
+									var name:String = line.trim();
+									if (name.length > 0)
+									{
+										var wkPath:String = weekDir + name + '.json';
+										if (Paths.fastExists(wkPath))
+											Paths.getCachedText(wkPath);
+									}
+								}
+							}
+						}
+
+						for (file in Paths.readDirectory(weekDir))
+						{
+							if (file.endsWith('.json'))
+							{
+								var p:String = haxe.io.Path.join([weekDir, file]);
+								if (!Paths.fastIsDirectory(p))
+									Paths.getCachedText(p);
+							}
+						}
+					}
+					catch (_:Dynamic) {}
+				}
+			}
+			catch (_:Dynamic) {}
+		});
+		#end
 	}
 
 	public static function reloadWeekFiles(isStoryMode:Null<Bool> = false)

@@ -40,6 +40,8 @@ class HealthIcon extends FlxSprite
 		#else
 		changeIcon(targetChar, _pendingAllowGPU);
 		#end
+		if (sprTracker != null)
+			setPosition(sprTracker.x + sprTracker.width + 12, sprTracker.y - 30);
 		return true;
 	}
 

@@ -36,6 +36,8 @@ class FreeplayState extends MusicBeatState
 	var intendedRating:Float = 0;
 
 	private var grpSongs:FlxTypedGroup<Alphabet>;
+	private var iconGroup:FlxTypedGroup<HealthIcon>;
+	private var songTextSlots:Array<Alphabet> = [];
 	private var curPlaying:Bool = false;
 
 	private var iconArray:Array<HealthIcon> = [];
@@ -118,45 +120,14 @@ class FreeplayState extends MusicBeatState
 		grpSongs = new FlxTypedGroup<Alphabet>();
 		add(grpSongs);
 
-		var initialSel:Int = (curSelected >= songs.length || curSelected < 0) ? 0 : curSelected;
+		iconGroup = new FlxTypedGroup<HealthIcon>();
+		add(iconGroup);
 
-		for (i in 0...songs.length)
+		for (_ in 0...songs.length)
 		{
-			var songText:Alphabet = new Alphabet(90, 320, songs[i].songName, true);
-			songText.targetY = i;
-			grpSongs.add(songText);
-
-			songText.scaleX = Math.min(1, 980 / songText.width);
-			songText.snapToPosition();
-
-			var deferIcon:Bool = (i != initialSel);
-			var icon:HealthIcon;
-			if (deferIcon)
-			{
-				icon = new HealthIcon(songs[i].songCharacter, false, true, true);
-				icon.pendingModDir = songs[i].folder;
-			}
-			else
-			{
-				Mods.currentModDirectory = songs[i].folder;
-				icon = new HealthIcon(songs[i].songCharacter);
-			}
-			icon.sprTracker = songText;
-
-			
-			// too laggy with a lot of songs, so i had to recode the logic for it
-			songText.visible = songText.active = songText.isMenuItem = false;
-			icon.visible = icon.active = false;
-
-			// using a FlxGroup is too much fuss!
-			iconArray.push(icon);
-			add(icon);
-
-			// songText.x += 40;
-			// DONT PUT X IN THE FIRST PARAMETER OF new ALPHABET() !!
-			// songText.screenCenter(X);
+			songTextSlots.push(null);
+			iconArray.push(null);
 		}
-		WeekData.setDirectoryFromWeek();
 
 		scoreText = new FlxText(FlxG.width * 0.7, 5, 0, "", 32);
 		scoreText.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, RIGHT);
@@ -566,16 +537,17 @@ class FreeplayState extends MusicBeatState
 			FlxTween.color(bg, 1, bg.color, intendedColor);
 		}
 
-		for (num => item in grpSongs.members)
+		for (i in _lastVisibles)
 		{
-			var icon:HealthIcon = iconArray[num];
-			item.alpha = 0.6;
-			icon.alpha = 0.6;
-			if (item.targetY == curSelected)
-			{
-				item.alpha = 1;
-				icon.alpha = 1;
-			}
+			var item:Alphabet = (i >= 0 && i < songTextSlots.length) ? songTextSlots[i] : null;
+			var icon:HealthIcon = (i >= 0 && i < iconArray.length) ? iconArray[i] : null;
+			if (item != null) item.alpha = (i == curSelected) ? 1 : 0.6;
+			if (icon != null) icon.alpha = (i == curSelected) ? 1 : 0.6;
+		}
+		if (curSelected >= 0 && curSelected < songTextSlots.length)
+		{
+			if (songTextSlots[curSelected] != null) songTextSlots[curSelected].alpha = 1;
+			if (iconArray[curSelected] != null) iconArray[curSelected].alpha = 1;
 		}
 		
 		Mods.currentModDirectory = songs[curSelected].folder;
@@ -609,6 +581,34 @@ class FreeplayState extends MusicBeatState
 		diffText.x -= diffText.width / 2;
 	}
 
+	private function ensureSongRowCreated(i:Int):Alphabet
+	{
+		var songText:Alphabet = songTextSlots[i];
+		if (songText != null)
+			return songText;
+
+		songText = new Alphabet(90, 320, songs[i].songName, true);
+		songText.targetY = i;
+		songText.isMenuItem = false;
+		songText.scaleX = Math.min(1, 980 / songText.width);
+		songText.snapToPosition();
+		songText.alpha = (i == curSelected) ? 1 : 0.6;
+		songText.visible = songText.active = false;
+		grpSongs.add(songText);
+		songTextSlots[i] = songText;
+
+		var icon:HealthIcon = new HealthIcon(songs[i].songCharacter, false, true, true);
+		icon.pendingModDir = songs[i].folder;
+		icon.sprTracker = songText;
+		icon.alpha = songText.alpha;
+		icon.visible = icon.active = false;
+		icon.setPosition(songText.x + songText.width + 12, songText.y - 30);
+		iconArray[i] = icon;
+		iconGroup.add(icon);
+
+		return songText;
+	}
+
 	var _drawDistance:Int = 4;
 	var _lastVisibles:Array<Int> = [];
 	public function updateTexts(elapsed:Float = 0.0)
@@ -616,40 +616,67 @@ class FreeplayState extends MusicBeatState
 		lerpSelected = FlxMath.lerp(curSelected, lerpSelected, Math.exp(-elapsed * 9.6));
 		for (i in _lastVisibles)
 		{
-			grpSongs.members[i].visible = grpSongs.members[i].active = false;
-			iconArray[i].visible = iconArray[i].active = false;
+			var prevItem:Alphabet = (i >= 0 && i < songTextSlots.length) ? songTextSlots[i] : null;
+			var prevIcon:HealthIcon = (i >= 0 && i < iconArray.length) ? iconArray[i] : null;
+			if (prevItem != null) prevItem.visible = prevItem.active = false;
+			if (prevIcon != null) prevIcon.visible = prevIcon.active = false;
 		}
 		_lastVisibles = [];
 
 		var min:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected - _drawDistance)));
 		var max:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected + _drawDistance)));
-		var iconLoadBudget:Int = (elapsed == 0.0) ? 999 : ((holdTime > 0.15) ? 0 : 1);
+		var pendingIcons:Array<Int> = [];
 		for (i in min...max)
 		{
-			var item:Alphabet = grpSongs.members[i];
+			var item:Alphabet = ensureSongRowCreated(i);
 			item.visible = item.active = true;
 			item.x = ((item.targetY - lerpSelected) * item.distancePerItem.x) + item.startPosition.x;
 			item.y = ((item.targetY - lerpSelected) * 1.3 * item.distancePerItem.y) + item.startPosition.y;
+			item.alpha = (i == curSelected) ? 1 : 0.6;
 
 			var icon:HealthIcon = iconArray[i];
+			icon.alpha = item.alpha;
+			icon.setPosition(item.x + item.width + 12, item.y - 30);
 			if (icon.pendingChar != null)
 			{
-				if (iconLoadBudget > 0)
-				{
-					iconLoadBudget--;
-					icon.ensureLoaded();
-					icon.visible = icon.active = true;
-				}
-				else
-				{
-					icon.visible = icon.active = false;
-				}
+				icon.visible = icon.active = false;
+				pendingIcons.push(i);
 			}
 			else
 			{
 				icon.visible = icon.active = true;
 			}
 			_lastVisibles.push(i);
+		}
+
+		if (pendingIcons.length > 0)
+		{
+			if (pendingIcons.length > 1)
+				pendingIcons.sort((a, b) -> Std.int(Math.abs(a - curSelected) - Math.abs(b - curSelected)));
+
+			if (elapsed == 0.0)
+			{
+				for (idx in pendingIcons)
+				{
+					var icon:HealthIcon = iconArray[idx];
+					icon.ensureLoaded();
+					icon.visible = icon.active = true;
+				}
+			}
+			else
+			{
+				var loadStart:Float = haxe.Timer.stamp();
+				var loadedCount:Int = 0;
+				for (idx in pendingIcons)
+				{
+					if (loadedCount > 0 && (loadedCount >= 6 || (haxe.Timer.stamp() - loadStart) >= 0.004))
+						break;
+					var icon:HealthIcon = iconArray[idx];
+					icon.ensureLoaded();
+					icon.visible = icon.active = true;
+					loadedCount++;
+				}
+			}
 		}
 	}
 
