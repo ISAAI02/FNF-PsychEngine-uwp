@@ -37,10 +37,18 @@ class Paths
 			dumpExclusions.push(key);
 	}
 
-	public static var dumpExclusions:Array<String> = ['assets/shared/music/freakyMenu.$SOUND_EXT', 'assets/shared/mobile/touchpad/bg.png'];
+	public static var dumpExclusions:Array<String> = [
+		'assets/shared/music/freakyMenu.$SOUND_EXT',
+		'assets/shared/music/breakfast.$SOUND_EXT',
+		'assets/shared/sounds/scrollMenu.$SOUND_EXT',
+		'assets/shared/sounds/confirmMenu.$SOUND_EXT',
+		'assets/shared/sounds/cancelMenu.$SOUND_EXT',
+		'assets/shared/mobile/touchpad/bg.png'
+	];
 	// haya I love you for the base cache dump I took to the max
-	public static function clearUnusedMemory()
+	public static function clearUnusedMemory(majorGc:Bool = false)
 	{
+		var disposedCount:Int = 0;
 		// clear non local assets in the tracked assets list
 		for (key in currentTrackedAssets.keys())
 		{
@@ -49,14 +57,18 @@ class Paths
 			{
 				destroyGraphic(currentTrackedAssets.get(key)); // get rid of the graphic
 				currentTrackedAssets.remove(key); // and remove the key from local cache map
+				disposedCount++;
 			}
 		}
 
-		// run the garbage collector for good measure lmfao
-		System.gc();
-		#if cpp
-		cpp.NativeGc.run(true);
-		#end
+		if (disposedCount > 0)
+		{
+			#if cpp
+			cpp.NativeGc.run(majorGc);
+			#else
+			System.gc();
+			#end
+		}
 	}
 
 	// define the locally tracked assets
@@ -458,6 +470,8 @@ class Paths
 			}
 		}
 		localTrackedAssets.push(file);
+		if (key == 'music/freakyMenu' || key == 'music/breakfast' || key == 'sounds/scrollMenu' || key == 'sounds/confirmMenu' || key == 'sounds/cancelMenu')
+			excludeAsset(file);
 		return currentTrackedSounds.get(file);
 	}
 

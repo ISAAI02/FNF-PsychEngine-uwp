@@ -113,7 +113,7 @@ class LoadingState extends MusicBeatState
 		if(#if winrt !pendingUsbSongSync && #end Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
 		{
 			var scriptPath:String = Paths.mods('${Mods.currentModDirectory}/data/LoadingScreen.hx'); //mods/My-Mod/data/LoadingScreen.hx
-			if(FileSystem.exists(scriptPath))
+			if(Paths.fastModOrDiskExists(scriptPath))
 			{
 				try
 				{
@@ -259,6 +259,10 @@ class LoadingState extends MusicBeatState
 					}
 					else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
 				}
+				else if (!finishedLoading)
+				{
+					pumpPendingBitmapsToGPU(2);
+				}
 				final rawLoadPct:Float = (!initialThreadCompleted && loadMax <= 0) ? 0.0 : ((loadMax > 0) ? (loaded / loadMax) : 1.0);
 				#if winrt
 				intendedPercent = hadUsbSongSyncThisLoad ? (0.70 + 0.30 * rawLoadPct) : rawLoadPct;
@@ -402,21 +406,52 @@ class LoadingState extends MusicBeatState
 		mutex = null;
 	}
 
+	static function pumpPendingBitmapsToGPU(maxPerFrame:Int = 2):Bool
+	{
+		if (mutex == null)
+			return false;
+
+		var batch:Array<{origKey:String, bmp:BitmapData}> = [];
+		mutex.acquire();
+		for (key => bitmap in requestedBitmaps)
+		{
+			var origKey:String = originalBitmapKeys.get(key);
+			requestedBitmaps.remove(key);
+			originalBitmapKeys.remove(key);
+			batch.push({origKey: origKey, bmp: bitmap});
+			if (batch.length >= maxPerFrame)
+				break;
+		}
+		var hasMore:Bool = false;
+		for (_ in requestedBitmaps.keys())
+		{
+			hasMore = true;
+			break;
+		}
+		mutex.release();
+
+		for (item in batch)
+		{
+			if (item.bmp != null && item.origKey != null && Paths.cacheBitmap(item.origKey, item.bmp) != null) {}
+			else trace('failed to cache image ${item.origKey}');
+		}
+		return hasMore;
+	}
+
 	public static function checkLoaded():Bool
 	{
 		#if winrt
 		if (pendingUsbSongSync)
 			return false;
 		#end
-		for (key => bitmap in requestedBitmaps)
-		{
-			if (bitmap != null && Paths.cacheBitmap(originalBitmapKeys.get(key), bitmap) != null) {} //trace('finished preloading image $key');
-			else trace('failed to cache image $key');
-		}
-		requestedBitmaps.clear();
-		originalBitmapKeys.clear();
+		if (loaded < loadMax || !initialThreadCompleted)
+			return false;
+
+		if (pumpPendingBitmapsToGPU(isIntrusive ? 2 : 9999))
+			return false;
+
 		// trace('we checked if loaded');
-		return (loaded >= loadMax && initialThreadCompleted);
+		return true;
 	}
 
 	public static function loadNextDirectory()
@@ -644,8 +679,9 @@ class LoadingState extends MusicBeatState
 
 				#if MODS_ALLOWED
 				var moddyFile:String = Paths.modsJson('$folder/preload');
-				if (FileSystem.exists(moddyFile)) json = Json.parse(File.getContent(moddyFile));
-				else json = Json.parse(File.getContent(path));
+				if (Paths.fastModOrDiskExists(moddyFile)) json = Json.parse(Paths.getCachedText(moddyFile));
+				else if (Paths.fastModOrDiskExists(path)) json = Json.parse(Paths.getCachedText(path));
+				else if (OpenFlAssets.exists(path, TEXT)) json = Json.parse(Assets.getText(path));
 				#else
 				json = Json.parse(Assets.getText(path));
 				#end

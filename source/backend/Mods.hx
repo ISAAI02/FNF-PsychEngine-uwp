@@ -131,11 +131,18 @@ class Mods
 		return foldersToCheck;
 	}
 
+	private static var _packCache:Map<String, Dynamic> = new Map();
+	private static var _packChecked:Map<String, Bool> = new Map();
+
 	public static function getPack(?folder:String = null):Dynamic
 	{
 		#if MODS_ALLOWED
 		if(folder == null) folder = Mods.currentModDirectory;
+		var key:String = (folder == null) ? '' : folder;
+		if(_packChecked.exists(key))
+			return _packCache.get(key);
 
+		var parsed:Dynamic = null;
 		var path = Paths.mods(folder + '/pack.json');
 		if(Paths.fastExists(path)) {
 			try {
@@ -144,13 +151,17 @@ class Mods
 				#else
 				var rawJson:String = Assets.getText(path);
 				#end
-				if(rawJson != null && rawJson.length > 0) return tjson.TJSON.parse(rawJson);
+				if(rawJson != null && rawJson.length > 0) parsed = tjson.TJSON.parse(rawJson);
 			} catch(e:Dynamic) {
 				trace(e);
 			}
 		}
-		#end
+		_packChecked.set(key, true);
+		_packCache.set(key, parsed);
+		return parsed;
+		#else
 		return null;
+		#end
 	}
 
 	public static var updatedOnState:Bool = false;
@@ -159,6 +170,11 @@ class Mods
 	public static function reloadModListOnce():Void
 	{
 		_cachedModsList = null;
+		_packCache.clear();
+		_packChecked.clear();
+		#if ACHIEVEMENTS_ALLOWED
+		Achievements.modsAchievementsDirty = true;
+		#end
 		updatedOnState = false;
 		updateModList();
 	}
@@ -231,7 +247,13 @@ class Mods
 			}
 		}
 
-		// Now save file
+		_packCache.clear();
+		_packChecked.clear();
+		#if ACHIEVEMENTS_ALLOWED
+		Achievements.modsAchievementsDirty = true;
+		#end
+
+		// Now save file (only if changed, avoiding redundant synchronous writes)
 		var fileStr:String = '';
 		for (values in list)
 		{
@@ -241,7 +263,14 @@ class Mods
 
 		#if winrt
 		try {
-			File.saveContent(StorageUtil.getModsListPath(), fileStr);
+			final modsListPath:String = StorageUtil.getModsListPath();
+			var existingStr:String = null;
+			try {
+				if (FileSystem.exists(modsListPath))
+					existingStr = File.getContent(modsListPath);
+			} catch (e:Dynamic) {}
+			if (existingStr != fileStr)
+				File.saveContent(modsListPath, fileStr);
 		} catch(e:Dynamic) { trace(e); }
 		_cachedModsList = null;
 		#else

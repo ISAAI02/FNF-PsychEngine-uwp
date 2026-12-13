@@ -110,7 +110,7 @@ class Character extends FlxSprite
 		var characterPath:String = 'characters/$character.json';
 
 		var path:String = Paths.getPath(characterPath, TEXT);
-		if (#if MODS_ALLOWED !FileSystem.exists(path) && #end !Assets.exists(path))
+		if (#if MODS_ALLOWED !Paths.fastModOrDiskExists(path) && #end !Assets.exists(path))
 		{
 			path = Paths.getSharedPath('characters/' + DEFAULT_CHARACTER + '.json'); //If a character couldn't be found, change him to BF just to prevent a crash
 			missingCharacter = true;
@@ -121,7 +121,7 @@ class Character extends FlxSprite
 		try
 		{
 			#if MODS_ALLOWED
-			loadCharacterFile(Json.parse(FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path)));
+			loadCharacterFile(Json.parse(Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path)));
 			#else
 			loadCharacterFile(Json.parse(Assets.getText(path)));
 			#end
@@ -143,7 +143,7 @@ class Character extends FlxSprite
 
 		#if flxanimate
 		var animToFind:String = Paths.getPath('images/' + json.image + '/Animation.json', TEXT);
-		if (#if MODS_ALLOWED FileSystem.exists(animToFind) || #end Assets.exists(animToFind))
+		if (#if MODS_ALLOWED Paths.fastModOrDiskExists(animToFind) || #end Assets.exists(animToFind))
 			isAnimateAtlas = true;
 		#end
 

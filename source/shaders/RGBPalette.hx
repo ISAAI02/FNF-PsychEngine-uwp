@@ -26,25 +26,47 @@ class RGBPalette {
 
 	private function set_r(color:FlxColor) {
 		r = color;
-		shader.r.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		if (shader.r.value != null && shader.r.value.length >= 3) {
+			shader.r.value[0] = color.redFloat;
+			shader.r.value[1] = color.greenFloat;
+			shader.r.value[2] = color.blueFloat;
+		} else {
+			shader.r.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		}
 		return color;
 	}
 
 	private function set_g(color:FlxColor) {
 		g = color;
-		shader.g.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		if (shader.g.value != null && shader.g.value.length >= 3) {
+			shader.g.value[0] = color.redFloat;
+			shader.g.value[1] = color.greenFloat;
+			shader.g.value[2] = color.blueFloat;
+		} else {
+			shader.g.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		}
 		return color;
 	}
 
 	private function set_b(color:FlxColor) {
 		b = color;
-		shader.b.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		if (shader.b.value != null && shader.b.value.length >= 3) {
+			shader.b.value[0] = color.redFloat;
+			shader.b.value[1] = color.greenFloat;
+			shader.b.value[2] = color.blueFloat;
+		} else {
+			shader.b.value = [color.redFloat, color.greenFloat, color.blueFloat];
+		}
 		return color;
 	}
 	
 	private function set_mult(value:Float) {
 		mult = FlxMath.bound(value, 0, 1);
-		shader.mult.value = [mult];
+		if (shader.mult.value != null && shader.mult.value.length >= 1) {
+			shader.mult.value[0] = mult;
+		} else {
+			shader.mult.value = [mult];
+		}
 		return mult;
 	}
 

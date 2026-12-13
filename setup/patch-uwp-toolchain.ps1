@@ -304,6 +304,8 @@ static INIT_ONCE g_wgiOnce = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_wgiLock;
 static XINPUT_GAMEPAD_EX g_lastPad[XUSER_MAX_COUNT] = {};
 static DWORD g_packetNum[XUSER_MAX_COUNT] = { 1, 1, 1, 1 };
+static XINPUT_VIBRATION g_lastVib[XUSER_MAX_COUNT] = {};
+static bool g_vibInit[XUSER_MAX_COUNT] = {};
 
 static BOOL CALLBACK InitWgiOnce(PINIT_ONCE, PVOID, PVOID*)
 {
@@ -432,6 +434,12 @@ static DWORD WINAPI WGI_XInputSetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVib
     }
 
     EnterCriticalSection(&g_wgiLock);
+    if (g_vibInit[dwUserIndex] &&
+        g_lastVib[dwUserIndex].wLeftMotorSpeed == pVibration->wLeftMotorSpeed &&
+        g_lastVib[dwUserIndex].wRightMotorSpeed == pVibration->wRightMotorSpeed) {
+        LeaveCriticalSection(&g_wgiLock);
+        return ERROR_SUCCESS;
+    }
     auto pad = GetWgiPad(dwUserIndex);
     if (pad != nullptr) {
         try {
@@ -439,6 +447,8 @@ static DWORD WINAPI WGI_XInputSetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVib
             vib.LeftMotor = (double)pVibration->wLeftMotorSpeed / 65535.0;
             vib.RightMotor = (double)pVibration->wRightMotorSpeed / 65535.0;
             pad->Vibration = vib;
+            g_lastVib[dwUserIndex] = *pVibration;
+            g_vibInit[dwUserIndex] = true;
             LeaveCriticalSection(&g_wgiLock);
             return ERROR_SUCCESS;
         } catch (...) {}
@@ -1875,13 +1885,13 @@ if (Test-Path $winrtSetupBat) {
 }
 
 # 8b. Patch Lime SDL_rwops.c on WinRT:
-#     Enable Direct-USB <fileapifromapp.h> CreateFile2FromAppW + 64KB buffered FILE* in SDL_RWFromFile
+#     Enable Direct-USB <fileapifromapp.h> CreateFile2FromAppW + broker fallback + 64KB buffered FILE* in SDL_RWFromFile
 #     so BitmapData.fromFile, Image.fromFile, Sound.fromFile, VorbisFile.fromFile (streaming .ogg),
 #     and Font.fromFile read directly from USB drives (<USB>:/xbox/mods/...) at native PC speed!
 $sdlRwopsC = Join-Path $limeRoot "project\lib\sdl\src\file\SDL_rwops.c"
 if (Test-Path $sdlRwopsC) {
     $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
-    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP")) {
+    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V2")) {
         $winrtRwHelper = @'
 #ifdef __WINRT__
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1894,7 +1904,9 @@ if (Test-Path $sdlRwopsC) {
 #include <stdlib.h>
 #include <string.h>
 
-/* PSYCH_UWP_RWOPS_FROMAPP */
+extern void* (*g_psych_uwp_broker_open_fn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+
+/* PSYCH_UWP_RWOPS_FROMAPP_V2 */
 static FILE *
 winrt_open_fromapp_fp(const char *file, const char *mode)
 {
@@ -1912,6 +1924,11 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
     CREATEFILE2_EXTENDED_PARAMETERS ext;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     int fd = -1;
+    static const DWORD shareAttempts[3] = {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ
+    };
 
     if (!file || !*file || !mode || !*mode) {
         return NULL;
@@ -1977,7 +1994,12 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
 
-    hFile = CreateFile2FromAppW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+    for (i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+        hFile = CreateFile2FromAppW(wpath, access, shareAttempts[i], disp, &ext);
+    }
+    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != NULL) {
+        hFile = (HANDLE)g_psych_uwp_broker_open_fn(wpath, (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
+    }
     if (wpath != stackPath) {
         SDL_free(wpath);
     }
@@ -2015,7 +2037,129 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
         }
         $rwText = [regex]::Replace($rwText, $oldWinrtOpen, $newWinrtOpen, 1)
         [System.IO.File]::WriteAllText($sdlRwopsC, $rwText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlRwopsC -> enabled Direct-USB CreateFile2FromAppW + 64KB buffer in SDL_RWFromFile"
+        Write-Host "[Patched] $sdlRwopsC -> enabled Direct-USB CreateFile2FromAppW + broker fallback + 64KB buffer in SDL_RWFromFile"
+    }
+}
+
+# 8c. Patch Lime SDLSystem.cpp on WinRT:
+#     lime::fopen() uses _wfopen() inside #ifdef HX_WINDOWS, which affects HX_WINRT too!
+#     Route lime::fopen() through lime_winrt_wfopen_fromapp (CreateFile2FromAppW + broker fallback + 64KB buffer)
+#     and define the shared g_psych_uwp_broker_open_fn hook inside liblime-19.lib.
+$sdlSystemCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLSystem.cpp"
+if (Test-Path $sdlSystemCpp) {
+    $sysLimeText = [System.IO.File]::ReadAllText($sdlSystemCpp)
+    if (-not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP")) {
+        $sysLimeAnchor = '#include <system/System.h>'
+        if (-not $sysLimeText.Contains($sysLimeAnchor)) {
+            throw "Could not locate #include <system/System.h> in $sdlSystemCpp"
+        }
+        $sysLimeHelper = @'
+#include <system/System.h>
+#ifdef HX_WINRT
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <fileapifromapp.h>
+#include <io.h>
+#include <fcntl.h>
+
+extern "C" {
+typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn = nullptr;
+}
+
+/* PSYCH_UWP_SDLSYSTEM_FROMAPP */
+static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmode)
+{
+    if (!wpath || !*wpath || !wmode || !*wmode) return NULL;
+    FILE* fp = ::_wfopen(wpath, wmode);
+    if (fp != NULL) return fp;
+
+    std::wstring norm(wpath);
+    for (size_t i = 0; i < norm.size(); ++i) {
+        if (norm[i] == L'/') norm[i] = L'\\';
+    }
+
+    DWORD access = GENERIC_READ;
+    DWORD disp = OPEN_EXISTING;
+    int osfFlags = _O_RDONLY;
+    bool hasW = false, hasA = false, hasPlus = false, hasB = false;
+    for (const wchar_t* p = wmode; *p; ++p) {
+        if (*p == L'w') hasW = true;
+        else if (*p == L'a') hasA = true;
+        else if (*p == L'+') hasPlus = true;
+        else if (*p == L'b') hasB = true;
+    }
+    if (hasW) {
+        access = hasPlus ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_WRITE;
+        disp = CREATE_ALWAYS;
+        osfFlags = hasPlus ? _O_RDWR : _O_WRONLY;
+    } else if (hasA) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_ALWAYS;
+        osfFlags = (hasPlus ? _O_RDWR : _O_WRONLY) | _O_APPEND;
+    } else if (hasPlus) {
+        access = (GENERIC_READ | GENERIC_WRITE);
+        disp = OPEN_EXISTING;
+        osfFlags = _O_RDWR;
+    }
+    osfFlags |= (hasB ? _O_BINARY : _O_TEXT);
+
+    CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+    ext.dwSize = sizeof(ext);
+    ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+
+    static const DWORD shareAttempts[3] = {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ
+    };
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+        hFile = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[i], disp, &ext);
+    }
+    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != nullptr) {
+        hFile = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
+    }
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+
+    int fd = _open_osfhandle((intptr_t)hFile, osfFlags);
+    if (fd == -1) {
+        CloseHandle(hFile);
+        return NULL;
+    }
+    fp = _wfdopen(fd, wmode);
+    if (!fp) {
+        _close(fd);
+        return NULL;
+    }
+    if (!hasW && !hasA && !hasPlus) {
+        setvbuf(fp, NULL, _IOFBF, 65536);
+    }
+    return fp;
+}
+#endif
+'@
+        $sysLimeText = $sysLimeText.Replace($sysLimeAnchor, $sysLimeHelper.Trim())
+
+        $wfopenCallPattern = 'result\s*=\s*::_wfopen\s*\(\s*wfilename->c_str\s*\(\s*\)\s*,\s*wmode->c_str\s*\(\s*\)\s*\)\s*;'
+        if ($sysLimeText -notmatch $wfopenCallPattern) {
+            throw "Could not locate ::_wfopen(wfilename->c_str(), wmode->c_str()) in $sdlSystemCpp"
+        }
+        $wfopenCallReplacement = @'
+#ifdef HX_WINRT
+		result = lime_winrt_wfopen_fromapp (wfilename->c_str(), wmode->c_str());
+		#else
+		result = ::_wfopen (wfilename->c_str(), wmode->c_str());
+		#endif
+'@
+        $sysLimeText = [regex]::Replace($sysLimeText, $wfopenCallPattern, $wfopenCallReplacement.Trim(), 1)
+        [System.IO.File]::WriteAllText($sdlSystemCpp, $sysLimeText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sdlSystemCpp -> enabled Direct-USB CreateFile2FromAppW + broker fallback in lime::fopen"
     }
 }
 
@@ -2035,7 +2179,7 @@ if ($lincLuaRoot -and (Test-Path $lincLuaRoot)) {
     $uwpLuaLib = Join-Path $uwpLuaLibDir "lua51-uwp64.lib"
 
     $existingCompatC = Join-Path $uwpLuaDir "lua-5.1.5\src\luajit_uwp_compat.c"
-    $needsLuaBuild = (-not (Test-Path $uwpLuaLib)) -or (-not (Test-Path $existingCompatC)) -or (-not ([System.IO.File]::ReadAllText($existingCompatC)).Contains("lua_uwp_fopen"))
+    $needsLuaBuild = (-not (Test-Path $uwpLuaLib)) -or (-not (Test-Path $existingCompatC)) -or (-not ([System.IO.File]::ReadAllText($existingCompatC)).Contains("lua_uwp_fopen_v2"))
     if ($needsLuaBuild) {
         if (Test-Path (Join-Path $uwpLuaDir "lua-5.1.5")) {
             Remove-Item -Recurse -Force (Join-Path $uwpLuaDir "lua-5.1.5")
@@ -2143,6 +2287,9 @@ LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1, const char *msg, 
 #include "lauxlib.h"
 #include "lualib.h"
 
+/* lua_uwp_fopen_v2 */
+extern void* (*g_psych_uwp_broker_open_fn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+
 FILE *lua_uwp_fopen(const char *filename, const char *mode) {
     FILE *fp = NULL;
     wchar_t wmode[16];
@@ -2155,6 +2302,11 @@ FILE *lua_uwp_fopen(const char *filename, const char *mode) {
     CREATEFILE2_EXTENDED_PARAMETERS ext;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     int fd = -1;
+    static const DWORD shareAttempts[3] = {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ
+    };
 
     if (!filename || !*filename || !mode || !*mode) return NULL;
     fp = fopen(filename, mode);
@@ -2203,7 +2355,12 @@ FILE *lua_uwp_fopen(const char *filename, const char *mode) {
     ext.dwSize = sizeof(ext);
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
-    hFile = CreateFile2FromAppW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+    for (i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+        hFile = CreateFile2FromAppW(wpath, access, shareAttempts[i], disp, &ext);
+    }
+    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != NULL) {
+        hFile = (HANDLE)g_psych_uwp_broker_open_fn(wpath, (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
+    }
     if (wpath != stackPath) free(wpath);
     if (hFile == INVALID_HANDLE_VALUE) return NULL;
 

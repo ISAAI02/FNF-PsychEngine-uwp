@@ -25,6 +25,11 @@ import haxe.io.BytesData;
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 
+extern "C" {
+typedef void* (*PsychUwpVideoBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+extern PsychUwpVideoBrokerOpenHandleFn g_psych_uwp_broker_open_fn;
+}
+
 namespace hxvlc_uwp_native {
 
 static INIT_ONCE g_lockOnce = INIT_ONCE_STATIC_INIT;
@@ -597,7 +602,18 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 					ext.dwSize = sizeof(ext);
 					ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
 					ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
-					HANDLE hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, &ext);
+					static const DWORD shareAttempts[3] = {
+						FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+						FILE_SHARE_READ | FILE_SHARE_WRITE,
+						FILE_SHARE_READ
+					};
+					HANDLE hFile = INVALID_HANDLE_VALUE;
+					for (int si = 0; si < 3 && hFile == INVALID_HANDLE_VALUE; ++si) {
+						hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, shareAttempts[si], OPEN_EXISTING, &ext);
+					}
+					if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != nullptr) {
+						hFile = (HANDLE)g_psych_uwp_broker_open_fn(winPath.c_str(), (unsigned long)GENERIC_READ, (unsigned long)FILE_SHARE_READ, (unsigned long)OPEN_EXISTING);
+					}
 					if (hFile != INVALID_HANDLE_VALUE) {
 						LARGE_INTEGER li = {};
 						if (GetFileSizeEx(hFile, &li) && li.QuadPart > 0 && li.QuadPart <= 512LL * 1024LL * 1024LL) {

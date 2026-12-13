@@ -41,10 +41,10 @@ if (-not (Test-Path $fileCpp)) {
 #      _hx_std_sys_file_type(GetFileAttributesExFromAppW)
 # ============================================================================
 $sysText = [System.IO.File]::ReadAllText($sysCpp)
-if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -and -not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
+if (($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) -and -not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) {
     if (Test-Path (Join-Path $hxcppRoot ".git")) {
         & git -C $hxcppRoot checkout -- "src/hx/libs/std/Sys.cpp"
-        Write-Host "[Reset] Restored clean Sys.cpp from git before applying V2 patch"
+        Write-Host "[Reset] Restored clean Sys.cpp from git before applying V3 patch"
         $sysText = [System.IO.File]::ReadAllText($sysCpp)
     } else {
         $sysText = $sysText.Replace("#include <fileapifromapp.h>", "#include <windows.h>`r`n#include <fileapifromapp.h>")
@@ -52,7 +52,7 @@ if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -and -not $sysText.Contain
 }
 $sysModified = $false
 
-if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
+if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) {
     $sysHelper = @'
 #include <string>
 #ifdef HX_WINRT
@@ -71,6 +71,15 @@ static std::wstring hx_winrt_norm_path(const wchar_t *wpath)
       s.pop_back();
    return s;
 }
+static std::wstring hx_winrt_utf8_to_norm(const char *u8)
+{
+   if (!u8 || !*u8) return std::wstring();
+   int n = MultiByteToWideChar(CP_UTF8, 0, u8, -1, nullptr, 0);
+   if (n <= 1) return std::wstring();
+   std::wstring s((size_t)(n - 1), L'\0');
+   MultiByteToWideChar(CP_UTF8, 0, u8, -1, &s[0], n);
+   return hx_winrt_norm_path(s.c_str());
+}
 static time_t hx_winrt_filetime_to_timet(const FILETIME &ft)
 {
    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
@@ -79,11 +88,12 @@ static time_t hx_winrt_filetime_to_timet(const FILETIME &ft)
    return (time_t)((ticks - EPOCH_DIFF) / 10000000ULL);
 }
 #endif
-// PSYCH_UWP_FROMAPP_SYS_V2
+// PSYCH_UWP_FROMAPP_SYS_V3
 '@
     $anchor = "#include <locale.h>"
-    if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER")) {
-        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_HELPER", "// PSYCH_UWP_FROMAPP_SYS_V2")
+    if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_HELPER", "// PSYCH_UWP_FROMAPP_SYS_V3")
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_V2", "// PSYCH_UWP_FROMAPP_SYS_V3")
         $sysModified = $true
     } elseif ($sysText.Contains($anchor)) {
         $idx = $sysText.IndexOf($anchor)
@@ -391,6 +401,166 @@ String _hx_std_sys_file_type( String path )
 if ($sysModified) {
     [System.IO.File]::WriteAllText($sysCpp, $sysText, [System.Text.UTF8Encoding]::new($false))
     Write-Host "[Patched] $sysCpp -> fixed HX_WINRT read_dir overrun + added Direct-USB FromAppW support"
+}
+
+if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_DIR_OPS")) {
+    $createDirPattern = '(?s)bool\s+_hx_std_sys_create_dir\(\s*String\s+path,\s*int\s+mode\s*\)\s*\{.*?\n\}'
+    $createDirReplacement = @'
+bool _hx_std_sys_create_dir( String path, int mode )
+{
+   // PSYCH_UWP_FROMAPP_DIR_OPS
+   #ifdef EPPC
+   return true;
+   #else
+#ifdef NEKO_WINDOWS
+   const wchar_t * wpath = path.wchar_str();
+   hx::EnterGCFreeZone();
+   bool err = _wmkdir(wpath);
+   #ifdef HX_WINRT
+   if (err && wpath && *wpath)
+   {
+      std::wstring norm = hx_winrt_norm_path(wpath);
+      if (CreateDirectoryFromAppW(norm.c_str(), NULL) || GetLastError() == ERROR_ALREADY_EXISTS)
+         err = false;
+   }
+   #endif
+#else
+   hx::EnterGCFreeZone();
+   hx::strbuf buf;
+   bool err = mkdir(path.utf8_str(&buf), mode);
+#endif
+   hx::ExitGCFreeZone();
+   return !err;
+   #endif
+}
+'@
+    if ($sysText -match $createDirPattern) {
+        $sysText = [regex]::Replace($sysText, $createDirPattern, $createDirReplacement, 1)
+        $sysModified = $true
+    }
+
+    $delPattern = '(?s)void\s+_hx_std_file_delete\(\s*String\s+path\s*\)\s*\{.*?\n\}'
+    $delReplacement = @'
+void _hx_std_file_delete( String path )
+{
+   #ifndef EPPC
+   hx::EnterGCFreeZone();
+
+   bool err = false;
+   #if defined(NEKO_WINDOWS) && defined(HX_SMART_STRINGS)
+   if (path.isUTF16Encoded())
+      err = _wunlink(path.wchar_str());
+   else
+   #endif
+   {
+      hx::strbuf buf;
+      err = unlink(path.utf8_str(&buf));
+   }
+   #ifdef HX_WINRT
+   if (err && path != null())
+   {
+      std::wstring norm = hx_winrt_norm_path(path.wchar_str());
+      if (norm.empty()) norm = hx_winrt_utf8_to_norm(path.utf8_str());
+      if (!norm.empty() && DeleteFileFromAppW(norm.c_str()))
+         err = false;
+   }
+   #endif
+
+   hx::ExitGCFreeZone();
+
+   if (err)
+      hx::Throw( HX_CSTRING("Could not delete ") + path );
+   #endif
+}
+'@
+    if ($sysText -match $delPattern) {
+        $sysText = [regex]::Replace($sysText, $delPattern, $delReplacement, 1)
+        $sysModified = $true
+    }
+
+    $rmDirPattern = '(?s)void\s+_hx_std_sys_remove_dir\(\s*String\s+path\s*\)\s*\{.*?\n\}'
+    $rmDirReplacement = @'
+void _hx_std_sys_remove_dir( String path )
+{
+   #ifdef EPPC
+   return true;
+   #else
+   hx::EnterGCFreeZone();
+
+   bool ok = false;
+
+   #if defined(NEKO_WINDOWS) && defined(HX_SMART_STRINGS)
+   if (path.isUTF16Encoded())
+   {
+      ok = _wrmdir(path.wchar_str()) == 0;
+   }
+   else
+   #endif
+   {
+      hx::strbuf buf;
+      ok = rmdir(path.utf8_str(&buf)) == 0;
+   }
+   #ifdef HX_WINRT
+   if (!ok && path != null())
+   {
+      std::wstring norm = hx_winrt_norm_path(path.wchar_str());
+      if (norm.empty()) norm = hx_winrt_utf8_to_norm(path.utf8_str());
+      if (!norm.empty() && RemoveDirectoryFromAppW(norm.c_str()))
+         ok = true;
+   }
+   #endif
+
+   hx::ExitGCFreeZone();
+   if (!ok)
+      hx::Throw(HX_CSTRING("Could not remove directory"));
+   #endif
+}
+'@
+    if ($sysText -match $rmDirPattern) {
+        $sysText = [regex]::Replace($sysText, $rmDirPattern, $rmDirReplacement, 1)
+        $sysModified = $true
+    }
+
+    $renPattern = '(?s)void\s+_hx_std_sys_rename\(\s*String\s+path,\s*String\s+newname\s*\)\s*\{.*?\n\}'
+    $renReplacement = @'
+void  _hx_std_sys_rename( String path, String newname )
+{
+   hx::EnterGCFreeZone();
+
+   hx::strbuf buf0;
+   hx::strbuf buf1;
+   #ifdef NEKO_WINDOWS
+   const wchar_t *w0 = path.wchar_str(&buf0);
+   const wchar_t *w1 = newname.wchar_str(&buf1);
+   bool err = _wrename(w0, w1);
+   #ifdef HX_WINRT
+   if (err && w0 && w1)
+   {
+      std::wstring n0 = hx_winrt_norm_path(w0);
+      std::wstring n1 = hx_winrt_norm_path(w1);
+      if (MoveFileFromAppW(n0.c_str(), n1.c_str()))
+         err = false;
+   }
+   #endif
+   #else
+   bool err = rename(path.utf8_str(&buf0),newname.utf8_str(&buf1));
+   #endif
+
+   hx::ExitGCFreeZone();
+
+   if (err)
+      hx::Throw(HX_CSTRING("Could not rename"));
+}
+'@
+    if ($sysText -match $renPattern) {
+        $sysText = [regex]::Replace($sysText, $renPattern, $renReplacement, 1)
+        $sysModified = $true
+    }
+
+    if ($sysModified) {
+        [System.IO.File]::WriteAllText($sysCpp, $sysText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $sysCpp -> added CreateDirectoryFromAppW/DeleteFileFromAppW/RemoveDirectoryFromAppW/MoveFileFromAppW"
+    }
 } else {
     Write-Host "[Already Patched] $sysCpp"
 }
@@ -398,10 +568,17 @@ if ($sysModified) {
 # ============================================================================
 # 2. Patch HXCPP File.cpp:
 #    - Route _wfopen calls on HX_WINRT through hx_winrt_wfopen_fromapp
-#      (_wfopen first, falling back to CreateFile2FromAppW + _open_osfhandle + _wfdopen + 64KB buffer)
+#      (_wfopen first, falling back to CreateFile2FromAppW + broker handle fallback + 64KB buffer)
 # ============================================================================
 $fileText = [System.IO.File]::ReadAllText($fileCpp)
-if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE")) {
+if ($fileText.Contains("PSYCH_UWP_FROMAPP_FILE") -and -not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V3")) {
+    if (Test-Path (Join-Path $hxcppRoot ".git")) {
+        & git -C $hxcppRoot checkout -- "src/hx/libs/std/File.cpp"
+        Write-Host "[Reset] Restored clean File.cpp from git before applying V3 patch"
+        $fileText = [System.IO.File]::ReadAllText($fileCpp)
+    }
+}
+if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V3")) {
     $fileHelper = @'
 #ifdef NEKO_WINDOWS
 #   include <windows.h>
@@ -410,6 +587,10 @@ if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE")) {
 #      include <io.h>
 #      include <fcntl.h>
 #      include <string>
+extern "C" {
+typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+extern PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn;
+}
 static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
 {
    if (!wpath || !*wpath || !wmode || !*wmode) return 0;
@@ -457,7 +638,20 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
    ext.dwSize = sizeof(ext);
    ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
    ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
-   HANDLE h = CreateFile2FromAppW(norm.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+   static const DWORD shareAttempts[3] = {
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      FILE_SHARE_READ
+   };
+   HANDLE h = INVALID_HANDLE_VALUE;
+   for (int i = 0; i < 3 && h == INVALID_HANDLE_VALUE; ++i)
+   {
+      h = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[i], disp, &ext);
+   }
+   if (h == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn)
+   {
+      h = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
+   }
    if (h == INVALID_HANDLE_VALUE) return 0;
 
    int fd = _open_osfhandle((intptr_t)h, osfFlags);
@@ -483,7 +677,7 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
 #      define HX_WFOPEN_CALL(p, m) _wfopen((p), (m))
 #   endif
 #endif
-// PSYCH_UWP_FROMAPP_FILE
+// PSYCH_UWP_FROMAPP_FILE_V3
 '@
     $winAnchorPattern = '#ifdef\s+NEKO_WINDOWS\s*#\s*include\s*<windows\.h>\s*#endif'
     if ($fileText -notmatch $winAnchorPattern) {
@@ -493,7 +687,7 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
     $fileText = $fileText.Replace("_wfopen(fname.wchar_str(&buf0),r.wchar_str(&buf1))", "HX_WFOPEN_CALL(fname.wchar_str(&buf0),r.wchar_str(&buf1))")
     $fileText = $fileText.Replace("_wfopen(name.wchar_str(&buf), L`"rb`")", "HX_WFOPEN_CALL(name.wchar_str(&buf), L`"rb`")")
     [System.IO.File]::WriteAllText($fileCpp, $fileText, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "[Patched] $fileCpp -> added Direct-USB CreateFile2FromAppW support for File.getContent/getBytes/open"
+    Write-Host "[Patched] $fileCpp -> added Direct-USB CreateFile2FromAppW + broker fallback for File.getContent/getBytes/open"
 } else {
     Write-Host "[Already Patched] $fileCpp"
 }

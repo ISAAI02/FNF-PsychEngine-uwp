@@ -29,6 +29,8 @@ package mobile.backend;
 #endif
 #include <Windows.h>
 #include <fileapifromapp.h>
+#include <WindowsStorageCOM.h>
+#include <wrl/client.h>
 #include <roapi.h>
 #include <string>
 #include <vector>
@@ -42,10 +44,16 @@ package mobile.backend;
 #include <cwctype>
 #include <stdint.h>
 
+extern "C" {
+typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
+extern PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn;
+}
+
 namespace psych_uwp_usb {
 
 static INIT_ONCE g_usbOnce = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_usbLock;
+static CRITICAL_SECTION g_brokerCacheLock;
 
 static volatile LONG g_syncState = 0; // 0 = idle, 1 = running, 2 = completed
 static volatile LONG g_scanActive = 0; // 1 while directory scanner is still discovering files
@@ -66,6 +74,11 @@ static std::wstring g_usbSrcModsWin32;
 static std::wstring g_dstModsWin32;
 static std::wstring g_dstModsNormLower;
 static BrokerRefs* g_brokerRefs = nullptr;
+static Windows::Storage::StorageFolder^ g_brokerUsbXboxFolder = nullptr;
+static Windows::Storage::StorageFolder^ g_brokerUsbModsFolder = nullptr;
+static std::wstring g_brokerUsbXboxPathLower;
+static std::wstring g_brokerUsbModsPathLower;
+static std::unordered_map<std::wstring, Windows::Storage::StorageFolder^> g_brokerDirCache;
 static bool g_hasLooseRootMod = false;
 static std::set<std::wstring> g_fullySyncedMods;
 static std::set<std::wstring> g_syncedSongs;
@@ -91,6 +104,15 @@ static bool GetAttrsAnyW(const wchar_t* path, WIN32_FILE_ATTRIBUTE_DATA* outFad)
 	if (!path || !*path || !outFad) return false;
 	if (GetFileAttributesExW(path, GetFileExInfoStandard, outFad)) return true;
 	return GetFileAttributesExFromAppW(path, GetFileExInfoStandard, outFad) != FALSE;
+}
+
+static bool CreateDirAnyW(const wchar_t* path)
+{
+	if (!path || !*path) return false;
+	if (CreateDirectoryW(path, nullptr)) return true;
+	if (GetLastError() == ERROR_ALREADY_EXISTS) return true;
+	if (CreateDirectoryFromAppW(path, nullptr)) return true;
+	return GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
 static void CopyFileAnyW(const wchar_t* src, const wchar_t* dst)
@@ -282,8 +304,8 @@ static bool IsDotEntry(const wchar_t* name)
 static bool LocalFileAlreadyCached(const std::wstring& localPath)
 {
 	if (localPath.empty()) return false;
-	DWORD attr = GetFileAttributesW(localPath.c_str());
-	return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+	WIN32_FILE_ATTRIBUTE_DATA fad = {};
+	return GetAttrsAnyW(localPath.c_str(), &fad) && ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
 // ============================================================================
@@ -366,6 +388,8 @@ static std::string PopPendingRamEntriesJoined()
 	return out;
 }
 
+static std::string ListBrokerDirEntriesFallback(const std::wstring& dirWin32, bool typed);
+
 static std::string SafeReadDirWin32Joined(const char* utf8Dir)
 {
 	std::wstring dir = Utf8ToWide(utf8Dir);
@@ -377,7 +401,9 @@ static std::string SafeReadDirWin32Joined(const char* utf8Dir)
 	std::wstring pattern = dir + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
-	if (h == INVALID_HANDLE_VALUE) return std::string();
+	if (h == INVALID_HANDLE_VALUE) {
+		return ListBrokerDirEntriesFallback(dir, false);
+	}
 
 	std::string out;
 	do {
@@ -403,7 +429,9 @@ static std::string ListDirTypedFromAppJoined(const char* utf8Dir)
 	std::wstring pattern = dir + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
-	if (h == INVALID_HANDLE_VALUE) return std::string();
+	if (h == INVALID_HANDLE_VALUE) {
+		return ListBrokerDirEntriesFallback(dir, true);
+	}
 
 	std::string out;
 	out.reserve(512);
@@ -470,6 +498,13 @@ static void ResetUsbSessionTrackingLocked()
 		delete g_brokerRefs;
 		g_brokerRefs = nullptr;
 	}
+	EnterCriticalSection(&g_brokerCacheLock);
+	g_brokerUsbXboxFolder = nullptr;
+	g_brokerUsbModsFolder = nullptr;
+	g_brokerUsbXboxPathLower.clear();
+	g_brokerUsbModsPathLower.clear();
+	g_brokerDirCache.clear();
+	LeaveCriticalSection(&g_brokerCacheLock);
 	g_hasLooseRootMod = false;
 	g_fullySyncedMods.clear();
 	g_syncedSongs.clear();
@@ -480,9 +515,13 @@ static void ResetUsbSessionTrackingLocked()
 	g_pendingRamEntries.clear();
 }
 
+static void* OpenUsbHandleViaBrokerFallback(const wchar_t* wpath, unsigned long access, unsigned long share, unsigned long disp);
+
 static BOOL CALLBACK InitUsbGlobals(PINIT_ONCE, PVOID, PVOID*)
 {
 	InitializeCriticalSection(&g_usbLock);
+	InitializeCriticalSection(&g_brokerCacheLock);
+	g_psych_uwp_broker_open_fn = &OpenUsbHandleViaBrokerFallback;
 	try {
 		Windows::ApplicationModel::Core::CoreApplication::Exiting +=
 			ref new Windows::Foundation::EventHandler<Platform::Object^>(
@@ -810,13 +849,13 @@ static bool HasCachedSongSkeletonDir(const std::wstring& modDstDir, const std::w
 	if (modDstDir.empty() || songTarget.empty()) return false;
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring songsDir = modDstDir + sep + L"songs";
-	DWORD attr = GetFileAttributesW(songsDir.c_str());
-	if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
+	WIN32_FILE_ATTRIBUTE_DATA fad = {};
+	if (!GetAttrsAnyW(songsDir.c_str(), &fad) || (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
 
 	std::vector<std::wstring> oneSong = { songTarget };
 	std::wstring pattern = songsDir + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, 0);
 	if (h == INVALID_HANDLE_VALUE) return false;
 	bool found = false;
 	do {
@@ -845,13 +884,13 @@ static void StreamWin32TreeFiltered(
 	const AddWin32JobFn& enqueue)
 {
 	if (depth > 16) return;
-	CreateDirectoryW(dstDir.c_str(), nullptr);
+	CreateDirAnyW(dstDir.c_str());
 	RecordDiscoveredPath(true, dstDir);
 
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring pattern = srcDir + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) return;
 
 	do {
@@ -874,19 +913,19 @@ static void StreamWin32TreeFiltered(
 
 static void StreamWin32SongsSkeletonOnly(const std::wstring& srcSongsDir, const std::wstring& dstSongsDir)
 {
-	CreateDirectoryW(dstSongsDir.c_str(), nullptr);
+	CreateDirAnyW(dstSongsDir.c_str());
 	RecordDiscoveredPath(true, dstSongsDir);
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring pattern = srcSongsDir + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) return;
 	do {
 		if (IsDotEntry(fd.cFileName)) continue;
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) continue;
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 			std::wstring dstSub = dstSongsDir + sep + fd.cFileName;
-			CreateDirectoryW(dstSub.c_str(), nullptr);
+			CreateDirAnyW(dstSub.c_str());
 			RecordDiscoveredPath(true, dstSub);
 		}
 	} while (FindNextFileW(h, &fd));
@@ -909,7 +948,7 @@ static void StreamStage1SubfolderWin32(
 	} else if (subLower == L"stages" || subLower == L"characters") {
 		StreamWin32TreeFiltered(subSrc, subDst, modLabel, true, true, 0, enqueue);
 	} else if (subLower == L"images") {
-		CreateDirectoryW(subDst.c_str(), nullptr);
+		CreateDirAnyW(subDst.c_str());
 		RecordDiscoveredPath(true, subDst);
 		std::wstring sep(1, (wchar_t)92);
 		const wchar_t* menuDirs[] = { L"icons", L"storymenu", L"menudifficulties", L"menucharacters", L"menubackgrounds" };
@@ -931,13 +970,13 @@ static void StreamStage1AllModsWin32(
 	const AddWin32JobFn& enqueue)
 {
 	outHasLooseRoot = false;
-	CreateDirectoryW(dstModsRoot.c_str(), nullptr);
+	CreateDirAnyW(dstModsRoot.c_str());
 	RecordDiscoveredPath(true, dstModsRoot);
 
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring pattern = srcModsRoot + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) return;
 
 	do {
@@ -960,12 +999,12 @@ static void StreamStage1AllModsWin32(
 		} else {
 			std::string modLabel = WideToUtf8(fd.cFileName);
 			SetCurrentModLabel(modLabel);
-			CreateDirectoryW(childDst.c_str(), nullptr);
+			CreateDirAnyW(childDst.c_str());
 			RecordDiscoveredPath(true, childDst);
 
 			std::wstring modPat = childSrc + sep + (wchar_t)42;
 			WIN32_FIND_DATAW mfd = {};
-			HANDLE mh = FindFirstFileExW(modPat.c_str(), FindExInfoBasic, &mfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+			HANDLE mh = OpenFindFirstAnyW(modPat.c_str(), &mfd, FIND_FIRST_EX_LARGE_FETCH);
 			if (mh != INVALID_HANDLE_VALUE) {
 				do {
 					if (IsDotEntry(mfd.cFileName)) continue;
@@ -1323,7 +1362,7 @@ static bool ResolveRelDirPairWin32(
 				std::wstring exactLeaf = (lastSep == std::wstring::npos) ? seg : foundSrc.substr(lastSep + 1);
 				curSrc = foundSrc;
 				curDst = curDst + sep + exactLeaf;
-				CreateDirectoryW(curDst.c_str(), nullptr);
+				CreateDirAnyW(curDst.c_str());
 				RecordDiscoveredPath(true, curDst);
 				dirCache[builtRel] = { curSrc, curDst };
 			}
@@ -1362,7 +1401,7 @@ static void StreamWin32SurgicalModAssets(
 
 		std::wstring pattern = parentSrc + sep + (wchar_t)42;
 		WIN32_FIND_DATAW fd = {};
-		HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+		HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 		if (h == INVALID_HANDLE_VALUE) continue;
 
 		do {
@@ -1401,12 +1440,12 @@ static void StreamWin32SongAudioOnly(
 
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring dstSongs = modDstDir + sep + L"songs";
-	CreateDirectoryW(dstSongs.c_str(), nullptr);
+	CreateDirAnyW(dstSongs.c_str());
 	RecordDiscoveredPath(true, dstSongs);
 
 	std::wstring pattern = srcSongs + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
-	HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) return;
 
 	do {
@@ -1634,6 +1673,146 @@ struct LocalIndexItem {
 	std::wstring normSlash;
 };
 
+static Windows::Storage::StorageFolder^ ResolveBrokerFolderForWinPathMta(const std::wstring& dirWin32, std::wstring& outCachePrefixLower)
+{
+	if (dirWin32.empty()) return nullptr;
+	std::wstring clean = dirWin32;
+	for (auto& c : clean) { if (c == (wchar_t)47) c = (wchar_t)92; }
+	while (clean.size() > 3 && clean.back() == (wchar_t)92) clean.pop_back();
+	std::wstring cleanLower = ToLowerWide(clean);
+
+	Windows::Storage::StorageFolder^ rootFolder = nullptr;
+	std::wstring rootPrefixLower;
+	EnterCriticalSection(&g_brokerCacheLock);
+	if (g_brokerUsbModsFolder != nullptr && !g_brokerUsbModsPathLower.empty() &&
+		(cleanLower == g_brokerUsbModsPathLower ||
+		 (cleanLower.size() > g_brokerUsbModsPathLower.size() + 1 &&
+		  cleanLower.compare(0, g_brokerUsbModsPathLower.size(), g_brokerUsbModsPathLower) == 0 &&
+		  cleanLower[g_brokerUsbModsPathLower.size()] == (wchar_t)92))) {
+		rootFolder = g_brokerUsbModsFolder;
+		rootPrefixLower = g_brokerUsbModsPathLower;
+	}
+	LeaveCriticalSection(&g_brokerCacheLock);
+
+	if (rootFolder == nullptr) {
+		try {
+			return WaitOp(Windows::Storage::StorageFolder::GetFolderFromPathAsync(ref new Platform::String(clean.c_str())), 8000);
+		} catch (...) {
+			return nullptr;
+		}
+	}
+
+	if (cleanLower == rootPrefixLower) {
+		outCachePrefixLower.clear();
+		return rootFolder;
+	}
+
+	std::wstring rel = clean.substr(rootPrefixLower.size() + 1);
+	std::wstring relLower = ToLowerWide(rel);
+	outCachePrefixLower = relLower;
+
+	Windows::Storage::StorageFolder^ cur = nullptr;
+	EnterCriticalSection(&g_brokerCacheLock);
+	auto it = g_brokerDirCache.find(relLower);
+	if (it != g_brokerDirCache.end()) cur = it->second;
+	LeaveCriticalSection(&g_brokerCacheLock);
+	if (cur != nullptr) return cur;
+
+	cur = rootFolder;
+	std::wstring built;
+	size_t pos = 0;
+	while (pos <= rel.size() && cur != nullptr) {
+		size_t nxt = rel.find((wchar_t)92, pos);
+		std::wstring seg = (nxt == std::wstring::npos) ? rel.substr(pos) : rel.substr(pos, nxt - pos);
+		if (!seg.empty()) {
+			built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
+			std::wstring builtLower = ToLowerWide(built);
+			Windows::Storage::StorageFolder^ cached = nullptr;
+			EnterCriticalSection(&g_brokerCacheLock);
+			auto subIt = g_brokerDirCache.find(builtLower);
+			if (subIt != g_brokerDirCache.end()) cached = subIt->second;
+			LeaveCriticalSection(&g_brokerCacheLock);
+			if (cached != nullptr) {
+				cur = cached;
+			} else {
+				auto child = FindChildFolderBroker(cur, seg);
+				EnterCriticalSection(&g_brokerCacheLock);
+				g_brokerDirCache[builtLower] = child;
+				LeaveCriticalSection(&g_brokerCacheLock);
+				cur = child;
+			}
+		}
+		if (nxt == std::wstring::npos) break;
+		pos = nxt + 1;
+	}
+	return cur;
+}
+
+static std::string ListBrokerDirEntriesMta(const std::wstring& dirWin32, bool typed)
+{
+	std::wstring prefixLower;
+	auto folder = ResolveBrokerFolderForWinPathMta(dirWin32, prefixLower);
+	if (folder == nullptr) return std::string();
+
+	std::string out;
+	try {
+		auto dirs = WaitOp(folder->GetFoldersAsync(), 15000);
+		auto files = WaitOp(folder->GetFilesAsync(), 15000);
+		if (dirs != nullptr) {
+			unsigned int dc = dirs->Size;
+			for (unsigned int i = 0; i < dc; ++i) {
+				auto d = dirs->GetAt(i);
+				if (d == nullptr || d->Name == nullptr) continue;
+				const wchar_t* wn = d->Name->Data();
+				if (IsDotEntry(wn)) continue;
+				std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + L"\\" + ToLowerWide(wn));
+				EnterCriticalSection(&g_brokerCacheLock);
+				g_brokerDirCache[childRelLower] = d;
+				LeaveCriticalSection(&g_brokerCacheLock);
+				std::string name = WideToUtf8(wn);
+				if (!name.empty()) {
+					if (!out.empty()) out.push_back((char)10);
+					if (typed) out.append("D|");
+					out.append(name);
+				}
+			}
+		}
+		if (files != nullptr) {
+			unsigned int fc = files->Size;
+			for (unsigned int i = 0; i < fc; ++i) {
+				auto f = files->GetAt(i);
+				if (f == nullptr || f->Name == nullptr) continue;
+				const wchar_t* wn = f->Name->Data();
+				if (IsDotEntry(wn)) continue;
+				std::string name = WideToUtf8(wn);
+				if (!name.empty()) {
+					if (!out.empty()) out.push_back((char)10);
+					if (typed) out.append("F|");
+					out.append(name);
+				}
+			}
+		}
+	} catch (...) {}
+	return out;
+}
+
+static std::string ListBrokerDirEntriesFallback(const std::wstring& dirWin32, bool typed)
+{
+	if (dirWin32.empty()) return std::string();
+	APTTYPE aptType = APTTYPE_CURRENT;
+	APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+	if (SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+		(aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA)) {
+		std::string result;
+		std::thread([&]() {
+			RoInitialize(RO_INIT_MULTITHREADED);
+			result = ListBrokerDirEntriesMta(dirWin32, typed);
+		}).join();
+		return result;
+	}
+	return ListBrokerDirEntriesMta(dirWin32, typed);
+}
+
 static void CollectDirOneLevelLocal(
 	const std::wstring& dirWin32,
 	std::vector<LocalIndexItem>& outItems,
@@ -1658,6 +1837,42 @@ static void CollectDirOneLevelLocal(
 			}
 		} while (FindNextFileW(h, &fd));
 		FindClose(h);
+	} else {
+		std::wstring prefixLower;
+		auto folder = ResolveBrokerFolderForWinPathMta(dirWin32, prefixLower);
+		if (folder != nullptr) {
+			try {
+				auto dirs = WaitOp(folder->GetFoldersAsync(), 15000);
+				auto files = WaitOp(folder->GetFilesAsync(), 15000);
+				if (dirs != nullptr) {
+					unsigned int dc = dirs->Size;
+					for (unsigned int i = 0; i < dc; ++i) {
+						auto d = dirs->GetAt(i);
+						if (d == nullptr || d->Name == nullptr) continue;
+						const wchar_t* wn = d->Name->Data();
+						if (IsDotEntry(wn)) continue;
+						std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + L"\\" + ToLowerWide(wn));
+						EnterCriticalSection(&g_brokerCacheLock);
+						g_brokerDirCache[childRelLower] = d;
+						LeaveCriticalSection(&g_brokerCacheLock);
+						std::wstring childWin = dirWin32 + sep + wn;
+						outItems.push_back({ (char)68, NormalizeSlashWide(childWin) });
+						if (outChildDirsWin32 != nullptr) outChildDirsWin32->push_back(childWin);
+					}
+				}
+				if (files != nullptr) {
+					unsigned int fc = files->Size;
+					for (unsigned int i = 0; i < fc; ++i) {
+						auto f = files->GetAt(i);
+						if (f == nullptr || f->Name == nullptr) continue;
+						const wchar_t* wn = f->Name->Data();
+						if (IsDotEntry(wn)) continue;
+						std::wstring childWin = dirWin32 + sep + wn;
+						outItems.push_back({ (char)70, NormalizeSlashWide(childWin) });
+					}
+				}
+			} catch (...) {}
+		}
 	}
 
 	outItems.push_back({ (char)73, normDir }); // I = immediate children completely listed!
@@ -1677,6 +1892,212 @@ static void FlushLocalIndexBatch(const std::vector<LocalIndexItem>& items)
 	LeaveCriticalSection(&g_usbLock);
 }
 
+static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned long access, unsigned long share, unsigned long disp)
+{
+	if (winPath.empty()) return (void*)INVALID_HANDLE_VALUE;
+
+	HANDLE_ACCESS_OPTIONS hao = HAO_READ | HAO_READ_ATTRIBUTES;
+	if ((access & GENERIC_ALL) == GENERIC_ALL) {
+		hao = HAO_READ | HAO_READ_ATTRIBUTES | HAO_WRITE | HAO_DELETE;
+	} else if (access & GENERIC_WRITE) {
+		hao = HAO_READ | HAO_READ_ATTRIBUTES | HAO_WRITE;
+	}
+
+	HANDLE_SHARING_OPTIONS hso = HSO_SHARE_READ | HSO_SHARE_WRITE | HSO_SHARE_DELETE;
+	if (share == FILE_SHARE_READ) {
+		hso = HSO_SHARE_READ;
+	} else if (share == (FILE_SHARE_READ | FILE_SHARE_WRITE)) {
+		hso = HSO_SHARE_READ | HSO_SHARE_WRITE;
+	}
+
+	HANDLE_CREATION_OPTIONS hco = HCO_OPEN_EXISTING;
+	if (disp == CREATE_ALWAYS) hco = HCO_CREATE_ALWAYS;
+	else if (disp == OPEN_ALWAYS) hco = HCO_OPEN_ALWAYS;
+	else if (disp == CREATE_NEW) hco = HCO_CREATE_NEW;
+	else if (disp == TRUNCATE_EXISTING) hco = HCO_TRUNCATE_EXISTING;
+
+	// 1) Try StorageFile::GetFileFromPathAsync -> IStorageItemHandleAccess
+	try {
+		auto sf = WaitOp(Windows::Storage::StorageFile::GetFileFromPathAsync(ref new Platform::String(winPath.c_str())), 8000);
+		if (sf != nullptr) {
+			Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(sf));
+			Microsoft::WRL::ComPtr<IStorageItemHandleAccess> itemAccess;
+			if (SUCCEEDED(unk.As(&itemAccess)) && itemAccess) {
+				HANDLE hFile = INVALID_HANDLE_VALUE;
+				if (SUCCEEDED(itemAccess->Create(hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+					return (void*)hFile;
+				}
+			}
+		}
+	} catch (...) {}
+
+	// 2) Walk relative subdirectories from cached RemovableDevices root and use IStorageFolderHandleAccess
+	Windows::Storage::StorageFolder^ rootFolder = nullptr;
+	std::wstring rootPrefixLower;
+	EnterCriticalSection(&g_brokerCacheLock);
+	std::wstring pathLower = ToLowerWide(winPath);
+	if (g_brokerUsbModsFolder != nullptr && !g_brokerUsbModsPathLower.empty() &&
+		pathLower.size() > g_brokerUsbModsPathLower.size() + 1 &&
+		pathLower.compare(0, g_brokerUsbModsPathLower.size(), g_brokerUsbModsPathLower) == 0 &&
+		pathLower[g_brokerUsbModsPathLower.size()] == (wchar_t)92) {
+		rootFolder = g_brokerUsbModsFolder;
+		rootPrefixLower = g_brokerUsbModsPathLower;
+	} else if (g_brokerUsbXboxFolder != nullptr && !g_brokerUsbXboxPathLower.empty() &&
+		pathLower.size() > g_brokerUsbXboxPathLower.size() + 1 &&
+		pathLower.compare(0, g_brokerUsbXboxPathLower.size(), g_brokerUsbXboxPathLower) == 0 &&
+		pathLower[g_brokerUsbXboxPathLower.size()] == (wchar_t)92) {
+		rootFolder = g_brokerUsbXboxFolder;
+		rootPrefixLower = g_brokerUsbXboxPathLower;
+	}
+	LeaveCriticalSection(&g_brokerCacheLock);
+
+	if (rootFolder == nullptr) {
+		return (void*)INVALID_HANDLE_VALUE;
+	}
+
+	std::wstring rel = winPath.substr(rootPrefixLower.size() + 1);
+	size_t lastSep = rel.find_last_of((wchar_t)92);
+	std::wstring relParent = (lastSep == std::wstring::npos) ? std::wstring() : rel.substr(0, lastSep);
+	std::wstring leafName = (lastSep == std::wstring::npos) ? rel : rel.substr(lastSep + 1);
+	if (leafName.empty()) {
+		return (void*)INVALID_HANDLE_VALUE;
+	}
+
+	Windows::Storage::StorageFolder^ parentFolder = rootFolder;
+	if (!relParent.empty()) {
+		std::wstring relParentLower = ToLowerWide(relParent);
+		EnterCriticalSection(&g_brokerCacheLock);
+		auto cit = g_brokerDirCache.find(relParentLower);
+		if (cit != g_brokerDirCache.end()) {
+			parentFolder = cit->second;
+		}
+		LeaveCriticalSection(&g_brokerCacheLock);
+
+		if (parentFolder == nullptr || ToLowerWide(parentFolder->Path ? parentFolder->Path->Data() : L"").find(relParentLower) == std::wstring::npos) {
+			parentFolder = rootFolder;
+			std::wstring built;
+			size_t pos = 0;
+			while (pos <= relParent.size() && parentFolder != nullptr) {
+				size_t nxt = relParent.find((wchar_t)92, pos);
+				std::wstring seg = (nxt == std::wstring::npos) ? relParent.substr(pos) : relParent.substr(pos, nxt - pos);
+				if (!seg.empty()) {
+					built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
+					std::wstring builtLower = ToLowerWide(built);
+					Windows::Storage::StorageFolder^ cached = nullptr;
+					EnterCriticalSection(&g_brokerCacheLock);
+					auto itSub = g_brokerDirCache.find(builtLower);
+					if (itSub != g_brokerDirCache.end()) cached = itSub->second;
+					LeaveCriticalSection(&g_brokerCacheLock);
+
+					if (cached != nullptr) {
+						parentFolder = cached;
+					} else {
+						auto child = FindChildFolderBroker(parentFolder, seg);
+						EnterCriticalSection(&g_brokerCacheLock);
+						g_brokerDirCache[builtLower] = child;
+						LeaveCriticalSection(&g_brokerCacheLock);
+						parentFolder = child;
+					}
+				}
+				if (nxt == std::wstring::npos) break;
+				pos = nxt + 1;
+			}
+			EnterCriticalSection(&g_brokerCacheLock);
+			g_brokerDirCache[relParentLower] = parentFolder;
+			LeaveCriticalSection(&g_brokerCacheLock);
+		}
+	}
+
+	if (parentFolder == nullptr) {
+		return (void*)INVALID_HANDLE_VALUE;
+	}
+
+	try {
+		Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(parentFolder));
+		Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
+		if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
+			HANDLE hFile = INVALID_HANDLE_VALUE;
+			if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+				return (void*)hFile;
+			}
+			if (hso != HSO_SHARE_READ) {
+				if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, HSO_SHARE_READ, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+					return (void*)hFile;
+				}
+			}
+		}
+	} catch (...) {}
+
+	return (void*)INVALID_HANDLE_VALUE;
+}
+
+static void* OpenUsbHandleViaBrokerFallback(const wchar_t* wpath, unsigned long access, unsigned long share, unsigned long disp)
+{
+	if (!wpath || !*wpath) return (void*)INVALID_HANDLE_VALUE;
+	std::wstring winPath(wpath);
+	for (auto& c : winPath) { if (c == (wchar_t)47) c = (wchar_t)92; }
+
+	APTTYPE aptType = APTTYPE_CURRENT;
+	APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+	if (SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+		(aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA)) {
+		void* outHandle = (void*)INVALID_HANDLE_VALUE;
+		std::thread([&]() {
+			RoInitialize(RO_INIT_MULTITHREADED);
+			outHandle = OpenUsbHandleViaBrokerOnMta(winPath, access, share, disp);
+		}).join();
+		return outHandle;
+	}
+
+	return OpenUsbHandleViaBrokerOnMta(winPath, access, share, disp);
+}
+
+static void RegisterUsbFolderPermissions(
+	Windows::Storage::StorageFolder^ drv,
+	Windows::Storage::StorageFolder^ xboxFolder,
+	Windows::Storage::StorageFolder^ modsFolder)
+{
+	try {
+		auto fal = Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList;
+		if (fal != nullptr) {
+			if (drv != nullptr) fal->AddOrReplace(L"PsychUsbDrive", drv);
+			if (xboxFolder != nullptr) fal->AddOrReplace(L"PsychUsbXbox", xboxFolder);
+			if (modsFolder != nullptr) fal->AddOrReplace(L"PsychUsbMods", modsFolder);
+		}
+	} catch (...) {}
+
+	EnterCriticalSection(&g_brokerCacheLock);
+	g_brokerUsbXboxFolder = xboxFolder;
+	g_brokerUsbModsFolder = modsFolder;
+	g_brokerUsbXboxPathLower.clear();
+	g_brokerUsbModsPathLower.clear();
+	g_brokerDirCache.clear();
+	if (xboxFolder != nullptr && xboxFolder->Path != nullptr) {
+		std::wstring p = xboxFolder->Path->Data();
+		while (p.size() > 3 && p.back() == (wchar_t)92) p.pop_back();
+		g_brokerUsbXboxPathLower = ToLowerWide(p);
+	}
+	if (modsFolder != nullptr && modsFolder->Path != nullptr) {
+		std::wstring p = modsFolder->Path->Data();
+		while (p.size() > 3 && p.back() == (wchar_t)92) p.pop_back();
+		g_brokerUsbModsPathLower = ToLowerWide(p);
+	}
+	LeaveCriticalSection(&g_brokerCacheLock);
+}
+
+static bool ProbeBrokerFolderReadable(Windows::Storage::StorageFolder^ modsFolder)
+{
+	if (modsFolder == nullptr) return false;
+	try {
+		Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(modsFolder));
+		Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
+		if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
+			return true;
+		}
+	} catch (...) {}
+	return false;
+}
+
 static void IndexModMetadataDirsLocal(const std::wstring& modDirWin32, std::vector<LocalIndexItem>& batch)
 {
 	std::vector<std::wstring> subDirs;
@@ -1686,7 +2107,10 @@ static void IndexModMetadataDirsLocal(const std::wstring& modDirWin32, std::vect
 		size_t pos = sd.find_last_of((wchar_t)92);
 		std::wstring leaf = (pos == std::wstring::npos) ? sd : sd.substr(pos + 1);
 		std::wstring lower = ToLowerWide(leaf);
-		if (lower == L"weeks" || lower == L"data") {
+		if (lower == L"weeks" || lower == L"data" || lower == L"songs" ||
+			lower == L"characters" || lower == L"stages" || lower == L"scripts" ||
+			lower == L"custom_events" || lower == L"custom_notetypes" || lower == L"fonts" ||
+			lower == L"shaders") {
 			CollectDirOneLevelLocal(sd, batch, nullptr);
 		} else if (lower == L"images") {
 			std::vector<std::wstring> imgSubs;
@@ -1716,7 +2140,10 @@ static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHa
 		std::wstring lower = ToLowerWide(leaf);
 		if (IsReservedModSubfolder(lower)) {
 			outHasLooseRoot = true;
-			if (lower == L"weeks" || lower == L"data") {
+			if (lower == L"weeks" || lower == L"data" || lower == L"songs" ||
+				lower == L"characters" || lower == L"stages" || lower == L"scripts" ||
+				lower == L"custom_events" || lower == L"custom_notetypes" || lower == L"fonts" ||
+				lower == L"shaders") {
 				CollectDirOneLevelLocal(td, rootBatch, nullptr);
 			} else if (lower == L"images") {
 				std::vector<std::wstring> imgSubs;
@@ -1790,19 +2217,23 @@ static void StartAsyncUsbSync()
 		try {
 			std::wstring sep(1, (wchar_t)92);
 
-			// 1. Fast Direct-USB FromApp drive scan (mounts directly on D:/xbox/mods or E:/xbox/mods on Xbox Series X|S!)
-			std::wstring directUsbModsDir;
-			const wchar_t driveOrder[] = L"DEFGHIJKMNOPQRSUVWYZ";
-			for (size_t di = 0; driveOrder[di] != 0; ++di) {
-				std::wstring candidate = std::wstring(1, driveOrder[di]) + L":" + sep + L"xbox" + sep + L"mods";
-				if (HasAnySubdirWin32(candidate)) {
-					directUsbModsDir = candidate;
-					break;
+			// 0. Re-hydrate persisted FutureAccessList entries so Xbox OS restores folder permissions
+			try {
+				auto fal = Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList;
+				if (fal != nullptr) {
+					auto entries = fal->Entries;
+					for (unsigned int ei = 0; ei < entries->Size; ++ei) {
+						try {
+							WaitOp(fal->GetItemAsync(entries->GetAt(ei).Token), 3000);
+						} catch (...) {}
+					}
 				}
-			}
+			} catch (...) {}
 
+			// 1. Discover USB via KnownFolders::RemovableDevices first, register FutureAccessList, and bind Direct-USB
+			std::wstring directUsbModsDir;
 			Windows::Storage::StorageFolder^ fallbackBrokerModsFolder = nullptr;
-			if (directUsbModsDir.empty()) {
+			try {
 				auto rem = Windows::Storage::KnownFolders::RemovableDevices;
 				if (rem != nullptr) {
 					auto drives = WaitOp(rem->GetFoldersAsync(), 10000);
@@ -1821,10 +2252,12 @@ static void StartAsyncUsbSync()
 								continue;
 
 							auto modsFolder = safe_cast<Windows::Storage::StorageFolder^>(modsItem);
+							RegisterUsbFolderPermissions(drv, xboxFolder, modsFolder);
+
 							if (modsFolder->Path != nullptr && modsFolder->Path->Length() > 0) {
 								std::wstring candidatePath = modsFolder->Path->Data();
 								while (candidatePath.size() > 3 && candidatePath.back() == (wchar_t)92) candidatePath.pop_back();
-								if (HasAnySubdirWin32(candidatePath)) {
+								if (HasAnySubdirWin32(candidatePath) || ProbeBrokerFolderReadable(modsFolder)) {
 									directUsbModsDir = candidatePath;
 									break;
 								}
@@ -1840,6 +2273,18 @@ static void StartAsyncUsbSync()
 								break;
 							}
 						}
+					}
+				}
+			} catch (...) {}
+
+			// 2. Drive-letter Direct-USB FromApp fallback (e.g. D:/xbox/mods or E:/xbox/mods)
+			if (directUsbModsDir.empty()) {
+				const wchar_t driveOrder[] = L"DEFGHIJKMNOPQRSUVWYZ";
+				for (size_t di = 0; driveOrder[di] != 0; ++di) {
+					std::wstring candidate = std::wstring(1, driveOrder[di]) + L":" + sep + L"xbox" + sep + L"mods";
+					if (HasAnySubdirWin32(candidate)) {
+						directUsbModsDir = candidate;
+						break;
 					}
 				}
 			}
@@ -2008,7 +2453,7 @@ static void ExecuteScopedModAndSongSync(
 				std::wstring leaf = isRoot ? std::wstring() : ((pos == std::wstring::npos) ? mod : modSrc.substr(pos + 1));
 				std::wstring sep(1, (wchar_t)92);
 				std::wstring modDst = isRoot ? dstWin32 : (dstWin32 + sep + leaf);
-				CreateDirectoryW(modDst.c_str(), nullptr);
+				CreateDirAnyW(modDst.c_str());
 				RecordDiscoveredPath(true, modDst);
 
 				if (!onlyAudio && !groupedRules.empty()) {
@@ -2196,7 +2641,7 @@ static bool TrySyncSingleModAssetBlocking(const char* modsJoinedUtf8, const char
 
 			std::wstring pattern = parentSrc + sep + (wchar_t)42;
 			WIN32_FIND_DATAW fd = {};
-			HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+			HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, 0);
 			if (h == INVALID_HANDLE_VALUE) continue;
 
 			do {
@@ -2208,7 +2653,7 @@ static bool TrySyncSingleModAssetBlocking(const char* modsJoinedUtf8, const char
 					std::wstring cSrc = parentSrc + sep + fd.cFileName;
 					std::wstring cDst = parentDst + sep + fd.cFileName;
 					if (!LocalFileAlreadyCached(cDst)) {
-						CopyFileExW(cSrc.c_str(), cDst.c_str(), nullptr, nullptr, nullptr, 0);
+						CopyFileAnyW(cSrc.c_str(), cDst.c_str());
 						SetFileAttributesW(cDst.c_str(), FILE_ATTRIBUTE_NORMAL);
 					}
 					RecordDiscoveredPath(false, cDst);

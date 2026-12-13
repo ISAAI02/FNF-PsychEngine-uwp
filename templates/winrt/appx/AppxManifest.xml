@@ -3,8 +3,10 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap mp rescap">
+  IgnorableNamespaces="uap uap3 uap10 mp rescap">
 
   <Identity
     Name="ShadowMario.PsychEngineUWP"
@@ -23,7 +25,7 @@
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.25398.0" />
     <PackageDependency Name="Microsoft.VCLibs.140.00" MinVersion="14.0.24217.0" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
   </Dependencies>
 
@@ -91,8 +93,26 @@
               <uap:FileType>.toml</uap:FileType>
               <uap:FileType>.yaml</uap:FileType>
               <uap:FileType>.yml</uap:FileType>
+              <uap:FileType>.gif</uap:FileType>
+              <uap:FileType>.glsl</uap:FileType>
+              <uap:FileType>.dat</uap:FileType>
+              <uap:FileType>.bin</uap:FileType>
+              <uap:FileType>.pak</uap:FileType>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.plist</uap:FileType>
+              <uap:FileType>.fnt</uap:FileType>
+              <uap:FileType>.ase</uap:FileType>
+              <uap:FileType>.aseprite</uap:FileType>
+              <uap:FileType>.sparrow</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileOpenPicker">
+          <uap:FileOpenPicker>
+            <uap:SupportedFileTypes>
+              <uap:SupportsAnyFileType />
+            </uap:SupportedFileTypes>
+          </uap:FileOpenPicker>
         </uap:Extension>
       </Extensions>
     </Application>
@@ -100,6 +120,7 @@
 
   <Capabilities>
     <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="removableStorage" />
     <rescap:Capability Name="broadFileSystemAccess" />
   </Capabilities>

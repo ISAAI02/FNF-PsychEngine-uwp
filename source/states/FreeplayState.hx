@@ -115,6 +115,8 @@ class FreeplayState extends MusicBeatState
 		grpSongs = new FlxTypedGroup<Alphabet>();
 		add(grpSongs);
 
+		var initialSel:Int = (curSelected >= songs.length || curSelected < 0) ? 0 : curSelected;
+
 		for (i in 0...songs.length)
 		{
 			var songText:Alphabet = new Alphabet(90, 320, songs[i].songName, true);
@@ -124,8 +126,18 @@ class FreeplayState extends MusicBeatState
 			songText.scaleX = Math.min(1, 980 / songText.width);
 			songText.snapToPosition();
 
-			Mods.currentModDirectory = songs[i].folder;
-			var icon:HealthIcon = new HealthIcon(songs[i].songCharacter);
+			var deferIcon:Bool = (Math.abs(i - initialSel) > _drawDistance + 2);
+			var icon:HealthIcon;
+			if (deferIcon)
+			{
+				icon = new HealthIcon(songs[i].songCharacter, false, true, true);
+				icon.pendingModDir = songs[i].folder;
+			}
+			else
+			{
+				Mods.currentModDirectory = songs[i].folder;
+				icon = new HealthIcon(songs[i].songCharacter);
+			}
 			icon.sprTracker = songText;
 
 			
@@ -205,7 +217,7 @@ class FreeplayState extends MusicBeatState
 
 		addTouchPad('LEFT_FULL', 'A_B_C_X_Y_Z');
 		super.create();
-		Paths.clearUnusedMemory();
+		Paths.clearUnusedMemory(false);
 	}
 
 	override function closeSubState()
@@ -232,12 +244,23 @@ class FreeplayState extends MusicBeatState
 	public static var vocals:FlxSound = null;
 	public static var opponentVocals:FlxSound = null;
 	var holdTime:Float = 0;
+	var _lazyIconCursor:Int = 0;
 
 	var stopMusicPlay:Bool = false;
 	override function update(elapsed:Float)
 	{
 		if(WeekData.weeksList.length < 1)
 			return;
+
+		if (holdTime == 0 && !player.playingMusic)
+		{
+			while (_lazyIconCursor < iconArray.length)
+			{
+				var lazyIcon:HealthIcon = iconArray[_lazyIconCursor++];
+				if (lazyIcon != null && lazyIcon.ensureLoaded())
+					break;
+			}
+		}
 
 		if (FlxG.sound.music.volume < 0.7)
 			FlxG.sound.music.volume += 0.5 * elapsed;
@@ -459,12 +482,6 @@ class FreeplayState extends MusicBeatState
 				return;
 			}
 
-			@:privateAccess
-			if(PlayState._lastLoadedModDirectory != Mods.currentModDirectory)
-			{
-				trace('CHANGED MOD DIRECTORY, RELOADING STUFF');
-				Paths.freeGraphicsFromMemory();
-			}
 			LoadingState.prepareToSong();
 			LoadingState.loadAndSwitchState(new PlayState());
 			#if !SHOW_LOADING_SCREEN FlxG.sound.music.stop(); #end
@@ -493,7 +510,7 @@ class FreeplayState extends MusicBeatState
 		{
 			var path:String = Paths.getPath('characters/$char.json', TEXT);
 			#if MODS_ALLOWED
-			var character:Dynamic = Json.parse(File.getContent(path));
+			var character:Dynamic = Json.parse(Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path));
 			#else
 			var character:Dynamic = Json.parse(Assets.getText(path));
 			#end
@@ -616,6 +633,7 @@ class FreeplayState extends MusicBeatState
 			item.y = ((item.targetY - lerpSelected) * 1.3 * item.distancePerItem.y) + item.startPosition.y;
 
 			var icon:HealthIcon = iconArray[i];
+			icon.ensureLoaded();
 			icon.visible = icon.active = true;
 			_lastVisibles.push(i);
 		}
