@@ -1629,22 +1629,23 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 }
 
 # 6e. Patch SDLApplication.cpp:
-#     - Replace SDL_Delay(1) (~15.625ms scheduler quantum on UWP) with QPC sub-millisecond frame pacing
+#     - Replace tight SDL_PumpEvents/YieldProcessor spin-wait with high-resolution CreateWaitableTimerExW + QPC pacing
+#     - Eliminate Xbox Guide focus-lost CPU/Dispatcher saturation when !g_winrtWindowFocused
 #     - Enforce 60/120 FPS strictly via QPC without hardware VSync or VRR (SDL_GL_SetSwapInterval(0))
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V3")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V4")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V3 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V4 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V3")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V4")) {
         $sdlAppText = $sdlAppText.Replace(
             "#include <system/System.h>",
-            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nstatic bool g_winrtSwapZeroApplied = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V3 */"
+            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nstatic bool g_winrtSwapZeroApplied = false;`r`nstatic bool g_winrtWindowFocused = true;`r`nstatic HANDLE g_winrtWaitTimer = nullptr;`r`nstatic bool g_winrtWaitTimerInit = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V4 */"
         )
 
         $oldSetFrameRate = @"
@@ -1706,7 +1707,24 @@ if (Test-Path $sdlAppCpp) {
 				qpcNext = (double)qpcLast;
 			}
 
+			if (!g_winrtWaitTimerInit) {
+				g_winrtWaitTimerInit = true;
+				g_winrtWaitTimer = CreateWaitableTimerExW (nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
+				if (!g_winrtWaitTimer) {
+					g_winrtWaitTimer = CreateWaitableTimerExW (nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+				}
+			}
+
 			while (SDL_PollEvent (&event)) {
+				if (event.type == SDL_WINDOWEVENT) {
+					if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+						g_winrtWindowFocused = false;
+					} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
+						g_winrtWindowFocused = true;
+						qpcLast = SDL_GetPerformanceCounter ();
+						qpcNext = (double)qpcLast;
+					}
+				}
 				HandleEvent (&event);
 				event.type = -1;
 				if (!active)
@@ -1732,40 +1750,92 @@ if (Test-Path $sdlAppCpp) {
 			const double periodTicks = framePeriod * ticksPerMs;
 			Uint64 now = SDL_GetPerformanceCounter ();
 
+			if (!g_winrtWindowFocused) {
+				/* Xbox Guide or constrained focus-lost state: yield CPU cleanly with zero CoreDispatcher/busy-spin pressure */
+				System::GCEnterBlocking ();
+				SDL_Delay (16);
+				System::GCExitBlocking ();
+				while (SDL_PollEvent (&event)) {
+					if (event.type == SDL_WINDOWEVENT) {
+						if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+							g_winrtWindowFocused = false;
+						} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
+							g_winrtWindowFocused = true;
+						}
+					}
+					HandleEvent (&event);
+					event.type = -1;
+					if (!active)
+						return active;
+				}
+				now = SDL_GetPerformanceCounter ();
+				double elapsedMs = ((double)(now - qpcLast) / ticksPerMs);
+				if (elapsedMs < 0.0) elapsedMs = 0.0;
+				if (elapsedMs > 250.0) elapsedMs = 250.0;
+				qpcLast = now;
+				qpcNext = (double)now + periodTicks;
+				qpcDeltaCarry = 0.0;
+				currentUpdate = SDL_GetTicks ();
+				lastUpdate = currentUpdate;
+				applicationEvent.type = UPDATE;
+				applicationEvent.deltaTime = (int)elapsedMs;
+				ApplicationEvent::Dispatch (&applicationEvent);
+				RenderEvent::Dispatch (&renderEvent);
+				return active;
+			}
+
 			if (qpcNext > (double)now + periodTicks * 2.0) {
 				qpcNext = (double)now + periodTicks;
 			}
 
 			if ((double)now < qpcNext) {
-				bool isBlocking = false;
-				for (;;) {
-					if (SDL_PollEvent (&event)) {
-						if (isBlocking) {
-							System::GCExitBlocking ();
-							isBlocking = false;
-						}
-						HandleEvent (&event);
-						event.type = -1;
-						if (!active)
-							return active;
-					}
-					now = SDL_GetPerformanceCounter ();
-					double remainMs = (qpcNext - (double)now) / ticksPerMs;
-					if (remainMs <= 0.0)
-						break;
-					if (!isBlocking) {
+				double remainMs = (qpcNext - (double)now) / ticksPerMs;
+				if (remainMs > 2.2) {
+					if (g_winrtWaitTimer != nullptr) {
+						double sleepMs = remainMs - 1.2;
+						if (sleepMs > 30.0) sleepMs = 30.0;
+						LARGE_INTEGER dueTime;
+						dueTime.QuadPart = -(LONGLONG)(sleepMs * 10000.0);
 						System::GCEnterBlocking ();
-						isBlocking = true;
-					}
-					if (remainMs > 16.5) {
-						SDL_Delay (1);
+						if (SetWaitableTimer (g_winrtWaitTimer, &dueTime, 0, nullptr, nullptr, FALSE)) {
+							WaitForSingleObjectEx (g_winrtWaitTimer, 25, FALSE);
+						} else {
+							SDL_Delay (1);
+						}
+						System::GCExitBlocking ();
 					} else {
-						SDL_PumpEvents ();
-						YieldProcessor ();
+						System::GCEnterBlocking ();
+						while ((double)SDL_GetPerformanceCounter () < qpcNext) {
+							double r = (qpcNext - (double)SDL_GetPerformanceCounter ()) / ticksPerMs;
+							if (r <= 16.5) break;
+							SDL_Delay (1);
+						}
+						System::GCExitBlocking ();
 					}
 				}
-				if (isBlocking)
-					System::GCExitBlocking ();
+
+				for (;;) {
+					now = SDL_GetPerformanceCounter ();
+					if ((double)now >= qpcNext)
+						break;
+					YieldProcessor ();
+				}
+
+				while (SDL_PollEvent (&event)) {
+					if (event.type == SDL_WINDOWEVENT) {
+						if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+							g_winrtWindowFocused = false;
+						} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
+							g_winrtWindowFocused = true;
+							qpcLast = SDL_GetPerformanceCounter ();
+							qpcNext = (double)qpcLast;
+						}
+					}
+					HandleEvent (&event);
+					event.type = -1;
+					if (!active)
+						return active;
+				}
 			}
 
 			now = SDL_GetPerformanceCounter ();

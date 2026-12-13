@@ -2,7 +2,7 @@
 <project>
 	<!-- _________________________ Application Settings _________________________ -->
 
-	<app title="FNF: Psych Engine UWP" file="PsychEngineUWP" packageName="ShadowMario.PsychEngineUWP" package="ShadowMario.PsychEngineUWP" main="Main" version="1.0.4" company="PsychEngineUWP" />
+	<app title="FNF: Psych Engine" file="PsychEngineUWP" packageName="ShadowMario.PsychEngineUWP" package="ShadowMario.PsychEngineUWP" main="Main" version="1.0.4" company="PsychEngineUWP" />
 
 	<!--Switch Export with Unique ApplicationID and Icon-->
 	<set name="APP_ID" value="0x0100f6c013bbc000" />

@@ -19,7 +19,7 @@
     PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
   <Properties>
-    <DisplayName>FNF: Psych Engine UWP</DisplayName>
+    <DisplayName>FNF: Psych Engine</DisplayName>
     <PublisherDisplayName>PsychEngineUWP</PublisherDisplayName>
     <Logo>assetspkg\StoreLogo.png</Logo>
   </Properties>
@@ -36,11 +36,11 @@
   <Applications>
     <Application Id="App" Executable="PsychEngineUWP.exe" EntryPoint="ShadowMario.PsychEngineUWP.App">
       <uap:VisualElements
-        DisplayName="FNF: Psych Engine UWP"
+        DisplayName="FNF: Psych Engine"
         Square150x150Logo="assetspkg\Square150x150Logo.png"
         Square44x44Logo="assetspkg\Square44x44Logo.png"
         Description="Friday Night Funkin' - Psych Engine 1.0.4 UWP Edition for Xbox Series X|S and Windows"
-        BackgroundColor="#160B26">
+        BackgroundColor="#1B1554">
         <uap:DefaultTile
           Wide310x150Logo="assetspkg\Wide310x150Logo.png"
           Square71x71Logo="assetspkg\Square71x71Logo.png"
@@ -51,7 +51,7 @@
             <uap:ShowOn Tile="square310x310Logo" />
           </uap:ShowNameOnTiles>
         </uap:DefaultTile>
-        <uap:SplashScreen Image="assetspkg\SplashScreen.png" BackgroundColor="#160B26" />
+        <uap:SplashScreen Image="assetspkg\SplashScreen.png" BackgroundColor="#1B1554" />
         <uap:InitialRotationPreference>
           <uap:Rotation Preference="landscape" />
           <uap:Rotation Preference="landscapeFlipped" />

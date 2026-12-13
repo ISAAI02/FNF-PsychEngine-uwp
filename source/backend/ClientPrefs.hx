@@ -316,7 +316,8 @@ class ClientPrefs {
 			{
 				FlxG.stage.window.frameRate = targetFps;
 				#if winrt
-				FlxG.stage.window.vsync = false;
+				if (FlxG.stage.window.vsync != false)
+					FlxG.stage.window.vsync = false;
 				#end
 			}
 		}
