@@ -459,8 +459,12 @@ void _hx_std_file_delete( String path )
    #ifdef HX_WINRT
    if (err && path != null())
    {
-      std::wstring norm = hx_winrt_norm_path(path.wchar_str());
-      if (norm.empty()) norm = hx_winrt_utf8_to_norm(path.utf8_str());
+      hx::strbuf wbuf;
+      std::wstring norm = hx_winrt_norm_path(path.wchar_str(&wbuf));
+      if (norm.empty()) {
+         hx::strbuf ubuf;
+         norm = hx_winrt_utf8_to_norm(path.utf8_str(&ubuf));
+      }
       if (!norm.empty() && DeleteFileFromAppW(norm.c_str()))
          err = false;
    }
@@ -503,8 +507,12 @@ void _hx_std_sys_remove_dir( String path )
    #ifdef HX_WINRT
    if (!ok && path != null())
    {
-      std::wstring norm = hx_winrt_norm_path(path.wchar_str());
-      if (norm.empty()) norm = hx_winrt_utf8_to_norm(path.utf8_str());
+      hx::strbuf wbuf;
+      std::wstring norm = hx_winrt_norm_path(path.wchar_str(&wbuf));
+      if (norm.empty()) {
+         hx::strbuf ubuf;
+         norm = hx_winrt_utf8_to_norm(path.utf8_str(&ubuf));
+      }
       if (!norm.empty() && RemoveDirectoryFromAppW(norm.c_str()))
          ok = true;
    }

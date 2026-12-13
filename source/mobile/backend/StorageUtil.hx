@@ -29,7 +29,7 @@ package mobile.backend;
 #endif
 #include <Windows.h>
 #include <fileapifromapp.h>
-#include <WindowsStorageCOM.h>
+#include <objbase.h>
 #include <wrl/client.h>
 #include <roapi.h>
 #include <string>
@@ -43,6 +43,85 @@ package mobile.backend;
 #include <atomic>
 #include <cwctype>
 #include <stdint.h>
+
+#ifndef __windowsstoragecom_h__
+#define __windowsstoragecom_h__
+typedef enum HANDLE_OPTIONS {
+	HO_NONE = 0,
+	HO_OPEN_REQUIRING_OPLOCK = 0x40000,
+	HO_DELETE_ON_CLOSE = 0x4000000,
+	HO_SEQUENTIAL_SCAN = 0x8000000,
+	HO_RANDOM_ACCESS = 0x10000000,
+	HO_NO_BUFFERING = 0x20000000,
+	HO_OVERLAPPED = 0x40000000,
+	HO_WRITE_THROUGH = 0x80000000
+} HANDLE_OPTIONS;
+DEFINE_ENUM_FLAG_OPERATORS(HANDLE_OPTIONS);
+
+typedef enum HANDLE_ACCESS_OPTIONS {
+	HAO_NONE = 0,
+	HAO_READ_ATTRIBUTES = 0x80,
+	HAO_READ = 0x120089,
+	HAO_WRITE = 0x120116,
+	HAO_DELETE = 0x10000
+} HANDLE_ACCESS_OPTIONS;
+DEFINE_ENUM_FLAG_OPERATORS(HANDLE_ACCESS_OPTIONS);
+
+typedef enum HANDLE_SHARING_OPTIONS {
+	HSO_SHARE_NONE = 0,
+	HSO_SHARE_READ = 0x1,
+	HSO_SHARE_WRITE = 0x2,
+	HSO_SHARE_DELETE = 0x4
+} HANDLE_SHARING_OPTIONS;
+DEFINE_ENUM_FLAG_OPERATORS(HANDLE_SHARING_OPTIONS);
+
+typedef enum HANDLE_CREATION_OPTIONS {
+	HCO_CREATE_NEW = 0x1,
+	HCO_CREATE_ALWAYS = 0x2,
+	HCO_OPEN_EXISTING = 0x3,
+	HCO_OPEN_ALWAYS = 0x4,
+	HCO_TRUNCATE_EXISTING = 0x5
+} HANDLE_CREATION_OPTIONS;
+
+#ifndef __IOplockBreakingHandler_INTERFACE_DEFINED__
+#define __IOplockBreakingHandler_INTERFACE_DEFINED__
+MIDL_INTERFACE("826ABE3D-3ACD-47D3-84F2-88AAEDCF6304")
+IOplockBreakingHandler : public IUnknown {
+public:
+	virtual HRESULT STDMETHODCALLTYPE OplockBreaking(void) = 0;
+};
+#endif
+
+#ifndef __IStorageItemHandleAccess_INTERFACE_DEFINED__
+#define __IStorageItemHandleAccess_INTERFACE_DEFINED__
+MIDL_INTERFACE("5CA296B2-2C25-4D22-B785-B885C8201E6A")
+IStorageItemHandleAccess : public IUnknown {
+public:
+	virtual HRESULT STDMETHODCALLTYPE Create(
+		HANDLE_ACCESS_OPTIONS accessOptions,
+		HANDLE_SHARING_OPTIONS sharingOptions,
+		HANDLE_OPTIONS options,
+		IOplockBreakingHandler* oplockBreakingHandler,
+		HANDLE* interopHandle) = 0;
+};
+#endif
+
+#ifndef __IStorageFolderHandleAccess_INTERFACE_DEFINED__
+#define __IStorageFolderHandleAccess_INTERFACE_DEFINED__
+MIDL_INTERFACE("DF19938F-5462-48A0-BE65-D2A3271A08D6")
+IStorageFolderHandleAccess : public IUnknown {
+public:
+	virtual HRESULT STDMETHODCALLTYPE Create(
+		LPCWSTR fileName,
+		HANDLE_CREATION_OPTIONS creationOptions,
+		HANDLE_ACCESS_OPTIONS accessOptions,
+		HANDLE_SHARING_OPTIONS sharingOptions,
+		HANDLE_OPTIONS options,
+		IOplockBreakingHandler* oplockBreakingHandler,
+		HANDLE* interopHandle) = 0;
+};
+#endif
+#endif
 
 extern "C" {
 typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
@@ -1765,7 +1844,7 @@ static std::string ListBrokerDirEntriesMta(const std::wstring& dirWin32, bool ty
 				if (d == nullptr || d->Name == nullptr) continue;
 				const wchar_t* wn = d->Name->Data();
 				if (IsDotEntry(wn)) continue;
-				std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + L"\\" + ToLowerWide(wn));
+				std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + std::wstring(1, (wchar_t)92) + ToLowerWide(wn));
 				EnterCriticalSection(&g_brokerCacheLock);
 				g_brokerDirCache[childRelLower] = d;
 				LeaveCriticalSection(&g_brokerCacheLock);
@@ -1851,7 +1930,7 @@ static void CollectDirOneLevelLocal(
 						if (d == nullptr || d->Name == nullptr) continue;
 						const wchar_t* wn = d->Name->Data();
 						if (IsDotEntry(wn)) continue;
-						std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + L"\\" + ToLowerWide(wn));
+						std::wstring childRelLower = prefixLower.empty() ? ToLowerWide(wn) : (prefixLower + std::wstring(1, (wchar_t)92) + ToLowerWide(wn));
 						EnterCriticalSection(&g_brokerCacheLock);
 						g_brokerDirCache[childRelLower] = d;
 						LeaveCriticalSection(&g_brokerCacheLock);
