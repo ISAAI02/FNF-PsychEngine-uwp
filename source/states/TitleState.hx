@@ -89,8 +89,6 @@ class TitleState extends MusicBeatState
 			persistentDraw = true;
 			MobileData.init();
 			HapticUtil.init();
-			BluetoothAudioUtil.init();
-			DeviceNotifyManager.init();
 		}
 
 		if (FlxG.save.data.weekCompleted != null)

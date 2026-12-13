@@ -784,6 +784,7 @@ class Paths
 		_modRootLower = '';
 		_modRamReady = false;
 		#if (sys && target.threaded) _cacheMutex.release(); #end
+		WeekData.clearCache();
 		#end
 	}
 

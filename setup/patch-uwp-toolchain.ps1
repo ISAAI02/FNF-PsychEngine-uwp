@@ -1630,15 +1630,21 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 
 # 6e. Patch SDLApplication.cpp:
 #     - Replace SDL_Delay(1) (~15.625ms scheduler quantum on UWP) with QPC sub-millisecond frame pacing
-#     - When Xbox HDMI is running at 120Hz and target framerate is ~120 FPS, engage hardware 120Hz vblank sync
-#       (SDL_GL_SetSwapInterval(1) + safety lead) so QPC crystal drift never drops 120Hz down to 60 FPS!
+#     - Enforce 60/120 FPS strictly via QPC without hardware VSync or VRR (SDL_GL_SetSwapInterval(0))
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V2")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V3")) {
+        if (Test-Path (Join-Path $limeRoot ".git")) {
+            & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V3 patch"
+            $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
+        }
+    }
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V3")) {
         $sdlAppText = $sdlAppText.Replace(
             "#include <system/System.h>",
-            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nextern `"C`" volatile int WINRT_ActiveRefreshRateHz;`r`nstatic bool g_winrtSwap120Active = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V2 */"
+            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nstatic bool g_winrtSwapZeroApplied = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V3 */"
         )
 
         $oldSetFrameRate = @"
@@ -1670,17 +1676,9 @@ if (Test-Path $sdlAppCpp) {
 		}
 
 		#ifdef HX_WINRT
-		if (WINRT_ActiveRefreshRateHz >= 118 && frameRate >= 118.0 && frameRate <= 122.0) {
-			if (!g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
-				SDL_GL_SetSwapInterval (1);
-				g_winrtSwap120Active = true;
-			}
-			framePeriod = 7.90;
-		} else {
-			if (g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
-				SDL_GL_SetSwapInterval (0);
-				g_winrtSwap120Active = false;
-			}
+		if (SDL_GL_GetCurrentContext () != NULL) {
+			SDL_GL_SetSwapInterval (0);
+			g_winrtSwapZeroApplied = true;
 		}
 		#endif
 
@@ -1724,12 +1722,10 @@ if (Test-Path $sdlAppCpp) {
 				return active;
 			}
 
-			/* Re-apply SwapInterval(1) if SetFrameRate(120) was called before GL context was ready */
-			if (WINRT_ActiveRefreshRateHz >= 118 && framePeriod >= 7.80 && framePeriod <= 8.50) {
-				if (!g_winrtSwap120Active && SDL_GL_GetCurrentContext () != NULL) {
-					SDL_GL_SetSwapInterval (1);
-					g_winrtSwap120Active = true;
-				}
+			/* Ensure VSync is disabled on HX_WINRT so 60/120 FPS runs purely via QPC without VSync/VRR */
+			if (!g_winrtSwapZeroApplied && SDL_GL_GetCurrentContext () != NULL) {
+				SDL_GL_SetSwapInterval (0);
+				g_winrtSwapZeroApplied = true;
 			}
 
 			const double ticksPerMs = (double)qpcFreq / 1000.0;

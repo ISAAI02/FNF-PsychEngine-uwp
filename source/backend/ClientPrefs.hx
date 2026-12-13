@@ -21,10 +21,7 @@ import states.TitleState;
 	public var gameOverVibration:Bool = #if winrt true #else false #end;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 1.0;
-	public var bluetoothAutoOffset:Bool = true;
-	public var bluetoothAutoDetect:Bool = true;
-	public var bluetoothOffset:Int = 0;
-	public var bluetoothMuteHitsound:Bool = true;
+	public var fps120:Bool = false;
 	public var fpsRework:Bool = false;
 	
 	public var downScroll:Bool = false;
@@ -231,15 +228,23 @@ class ClientPrefs {
 		}
 		#if winrt
 		if(FlxG.save.data.uwpDefault60 == null) {
+			data.fps120 = false;
 			data.framerate = 60;
 			data.vsync = false;
+			FlxG.save.data.fps120 = false;
 			FlxG.save.data.framerate = 60;
 			FlxG.save.data.vsync = false;
 			FlxG.save.data.uwpDefault60 = true;
 			FlxG.save.flush();
+		} else if (FlxG.save.data.fps120 == null) {
+			data.fps120 = (data.framerate >= 120);
+			FlxG.save.data.fps120 = data.fps120;
+			FlxG.save.flush();
 		}
+		data.framerate = data.fps120 ? 120 : 60;
+		data.vsync = false;
 		if (FlxG.stage != null && FlxG.stage.window != null) {
-			FlxG.stage.window.vsync = data.vsync;
+			FlxG.stage.window.vsync = false;
 		}
 		#end
 		#end
@@ -289,6 +294,10 @@ class ClientPrefs {
 
 	public static function applyFramerate():Void
 	{
+		#if winrt
+		data.vsync = false;
+		data.framerate = data.fps120 ? 120 : 60;
+		#end
 		final targetFps:Int = data.framerate;
 		if (targetFps > FlxG.drawFramerate)
 		{
@@ -304,7 +313,12 @@ class ClientPrefs {
 		{
 			FlxG.stage.frameRate = targetFps;
 			if (FlxG.stage.window != null)
+			{
 				FlxG.stage.window.frameRate = targetFps;
+				#if winrt
+				FlxG.stage.window.vsync = false;
+				#end
+			}
 		}
 		#if winrt
 		if (FlxG.game != null)
@@ -314,7 +328,7 @@ class ClientPrefs {
 
 	inline public static function getEffectiveNoteOffset():Int
 	{
-		return data.noteOffset + BluetoothAudioUtil.getActiveBluetoothOffset();
+		return data.noteOffset;
 	}
 
 	inline public static function getGameplaySetting(name:String, defaultValue:Dynamic = null, ?customDefaultValue:Bool = false):Dynamic

@@ -20,11 +20,9 @@ import mobile.objects.IMobileControls;
 import mobile.objects.Hitbox;
 import mobile.objects.TouchPad;
 import mobile.objects.TouchButton;
-import mobile.objects.DeviceNotificationPopup;
 import mobile.input.MobileInputID;
 import mobile.backend.MobileData;
 import mobile.backend.HapticUtil;
-import mobile.backend.BluetoothAudioUtil;
 import mobile.input.MobileInputManager;
 import mobile.backend.TouchUtil;
 

@@ -2229,10 +2229,11 @@ static void* ResolveStorageFileForPathMta(const std::wstring& winPath)
 	try {
 		auto item = WaitOp(parentFolder->TryGetItemAsync(ref new Platform::String(leafName.c_str())), 5000);
 		if (item != nullptr && item->IsOfType(Windows::Storage::StorageItemTypes::File)) {
-			IUnknown* unk = reinterpret_cast<IUnknown*>(item);
-			if (unk != nullptr) {
-				unk->AddRef();
-				return (void*)unk;
+			auto fileObj = safe_cast<Windows::Storage::StorageFile^>(item);
+			IInspectable* insp = reinterpret_cast<IInspectable*>(fileObj);
+			if (insp != nullptr) {
+				insp->AddRef();
+				return (void*)insp;
 			}
 		}
 	} catch (...) {}
@@ -2362,6 +2363,8 @@ static void IndexModMetadataDirsLocal(const std::wstring& modDirWin32, std::vect
 		std::wstring lower = ToLowerWide(leaf);
 		if (lower == L"weeks" || lower == L"data" || lower == L"fonts") {
 			CollectDirOneLevelLocal(sd, batch, nullptr);
+		} else if (lower == L"images") {
+			CollectDirOneLevelLocal(sd + std::wstring(1, (wchar_t)92) + L"icons", batch, nullptr);
 		}
 	}
 }
@@ -2382,6 +2385,8 @@ static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHa
 			outHasLooseRoot = true;
 			if (lower == L"weeks" || lower == L"data" || lower == L"fonts") {
 				CollectDirOneLevelLocal(td, rootBatch, nullptr);
+			} else if (lower == L"images") {
+				CollectDirOneLevelLocal(td + std::wstring(1, (wchar_t)92) + L"icons", rootBatch, nullptr);
 			}
 		} else {
 			modFolders.push_back(td);

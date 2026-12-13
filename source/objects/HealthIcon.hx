@@ -17,15 +17,6 @@ class HealthIcon extends FlxSprite
 		{
 			this.pendingChar = char;
 			this._pendingAllowGPU = (allowGPU != false);
-			var placeholder = Paths.image('icons/icon-face', allowGPU);
-			if (placeholder != null)
-			{
-				var iSize:Float = Math.max(1, Math.round(placeholder.width / placeholder.height));
-				loadGraphic(placeholder, true, Math.floor(placeholder.width / iSize), Math.floor(placeholder.height));
-				iconOffsets[0] = (width - 150) / iSize;
-				iconOffsets[1] = (height - 150) / iSize;
-				updateHitbox();
-			}
 		}
 		else
 		{

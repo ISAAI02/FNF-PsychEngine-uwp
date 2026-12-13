@@ -39,17 +39,6 @@ class MobileOptionsSubState extends BaseOptionsMenu
 		title = 'Mobile Options';
 		rpcTitle = 'Mobile Options Menu'; // for Discord Rich Presence, fuck it
 
-		option = new Option('Bluetooth Delay',
-			'Configure automatic Bluetooth audio latency compensation, manual offset adjustment, and hitsound muting.',
-			'', BUTTON);
-		option.onChange = () ->
-		{
-			removeTouchPad();
-			persistentUpdate = false;
-			openSubState(new BluetoothDelaySubState());
-		};
-		addOption(option);
-
 		option = new Option('Extra Controls', 'Select how many extra buttons you prefer to have?\nThey can be used for mechanics with LUA or HScript.',
 			'extraButtons', STRING, exControlTypes);
 		addOption(option);

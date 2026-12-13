@@ -23,6 +23,12 @@ typedef WeekFile =
 class WeekData {
 	public static var weeksLoaded:Map<String, WeekData> = new Map<String, WeekData>();
 	public static var weeksList:Array<String> = [];
+	public static var parsedWeekFileCache:Map<String, WeekFile> = new Map<String, WeekFile>();
+
+	public static function clearCache():Void
+	{
+		parsedWeekFileCache.clear();
+	}
 	public var folder:String = '';
 
 	// JSON variables
@@ -161,6 +167,9 @@ class WeekData {
 	}
 
 	private static function getWeekFile(path:String):WeekFile {
+		if (parsedWeekFileCache.exists(path))
+			return parsedWeekFileCache.get(path);
+
 		var rawJson:String = null;
 		#if MODS_ALLOWED
 		if(Paths.fastModOrDiskExists(path)) {
@@ -175,10 +184,16 @@ class WeekData {
 		}
 		#end
 
+		var parsed:WeekFile = null;
 		if(rawJson != null && rawJson.length > 0) {
-			return cast tjson.TJSON.parse(rawJson);
+			try {
+				parsed = cast Json.parse(rawJson);
+			} catch (_:Dynamic) {
+				parsed = cast tjson.TJSON.parse(rawJson);
+			}
 		}
-		return null;
+		parsedWeekFileCache.set(path, parsed);
+		return parsed;
 	}
 
 	//   FUNCTIONS YOU WILL PROBABLY NEVER NEED TO USE

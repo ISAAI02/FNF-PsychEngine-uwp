@@ -511,7 +511,7 @@ class Note extends FlxSprite
 		var strumAlpha:Float = myStrum.alpha;
 		var strumDirection:Float = myStrum.direction;
 
-		if (MobileData.mode == 4 && !inEditor)
+		if (#if mobile (MobileData.mode == 4) #else false #end && !inEditor)
 		{
 			if (!mustPress)
 			{

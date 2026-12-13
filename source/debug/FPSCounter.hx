@@ -20,6 +20,46 @@ import lime.system.System as LimeSystem;
 #else
 @:headerInclude('sys/utsname.h')
 #end
+#elseif (cpp && winrt)
+@:cppFileCode('
+#include <Windows.h>
+#include <gamingdeviceinformation.h>
+#include <string>
+#include <cstdlib>
+static std::string detectUwpOsName()
+{
+	GAMING_DEVICE_MODEL_INFORMATION info = {};
+	if (SUCCEEDED(GetGamingDeviceModelInformation(&info)) && info.vendorId == 0xC2EC5032u)
+	{
+		switch ((uint32_t)info.deviceId)
+		{
+			case 0x2F7A3DFFu: return "Xbox Series X";
+			case 0xDE8A5661u: return "Xbox Series X DevKit";
+			case 0x1D27FABBu: return "Xbox Series S";
+			case 0x5AD617C7u:
+			case 0x10F7CDE3u: return "Xbox One X";
+			case 0x2A7361D9u: return "Xbox One S";
+			case 0x768BAE26u: return "Xbox One";
+			default: break;
+		}
+	}
+	try {
+		auto vi = Windows::System::Profile::AnalyticsInfo::VersionInfo;
+		if (vi != nullptr && vi->DeviceFamily != nullptr) {
+			std::wstring fam = vi->DeviceFamily->Data();
+			if (fam == L"Windows.Xbox") {
+				return "Xbox";
+			}
+			if (vi->DeviceFamilyVersion != nullptr) {
+				uint64_t v = _wcstoui64(vi->DeviceFamilyVersion->Data(), nullptr, 10);
+				uint32_t build = (uint32_t)((v >> 16) & 0xFFFFu);
+				return (build >= 22000u) ? "Windows 11" : "Windows 10";
+			}
+		}
+	} catch (...) {}
+	return "Windows UWP";
+}
+')
 #end
 class FPSCounter extends TextField
 {
@@ -47,7 +87,7 @@ class FPSCounter extends TextField
 
 		#if !officialBuild
 		#if winrt
-		os = '\nOS: Xbox / Windows UWP' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end;
+		os = '\nOS: ' + getUwpOsName() #if cpp + ' ${getArch() != "Unknown" ? getArch() : ""}' #end;
 		#else
 		if (LimeSystem.platformName == LimeSystem.platformVersion || LimeSystem.platformVersion == null)
 			os = '\nOS: ${LimeSystem.platformName}' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end;
@@ -198,6 +238,16 @@ class FPSCounter extends TextField
 		return ::String(osInfo.machine);
 	')
 	#end
+	@:noCompletion
+	private function getUwpOsName():String
+	{
+		#if (cpp && winrt)
+		return untyped __cpp__('::String(detectUwpOsName().c_str())');
+		#else
+		return "Windows UWP";
+		#end
+	}
+
 	@:noCompletion
 	private function getArch():String
 	{

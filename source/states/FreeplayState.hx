@@ -129,7 +129,7 @@ class FreeplayState extends MusicBeatState
 			songText.scaleX = Math.min(1, 980 / songText.width);
 			songText.snapToPosition();
 
-			var deferIcon:Bool = (Math.abs(i - initialSel) > _drawDistance + 2);
+			var deferIcon:Bool = (i != initialSel);
 			var icon:HealthIcon;
 			if (deferIcon)
 			{
@@ -247,6 +247,7 @@ class FreeplayState extends MusicBeatState
 	public static var vocals:FlxSound = null;
 	public static var opponentVocals:FlxSound = null;
 	var holdTime:Float = 0;
+	var _lastScoreDisplay:String = '';
 
 	var stopMusicPlay:Bool = false;
 	override function update(elapsed:Float)
@@ -277,8 +278,13 @@ class FreeplayState extends MusicBeatState
 
 		if (!player.playingMusic)
 		{
-			scoreText.text = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]);
-			positionHighscore();
+			final newScoreStr:String = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]);
+			if (newScoreStr != _lastScoreDisplay)
+			{
+				_lastScoreDisplay = newScoreStr;
+				scoreText.text = newScoreStr;
+				positionHighscore();
+			}
 			
 			if(songs.length > 1)
 			{
@@ -617,7 +623,7 @@ class FreeplayState extends MusicBeatState
 
 		var min:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected - _drawDistance)));
 		var max:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected + _drawDistance)));
-		var iconLoadBudget:Int = (elapsed == 0.0) ? 999 : 2;
+		var iconLoadBudget:Int = (elapsed == 0.0) ? 999 : ((holdTime > 0.15) ? 0 : 1);
 		for (i in min...max)
 		{
 			var item:Alphabet = grpSongs.members[i];

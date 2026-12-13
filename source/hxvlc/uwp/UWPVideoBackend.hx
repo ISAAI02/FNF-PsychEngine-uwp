@@ -758,7 +758,8 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 				Microsoft::WRL::ComPtr<IUnknown> sfKeepAlive;
 				sfKeepAlive.Attach(reinterpret_cast<IUnknown*>(rawSf));
 				try {
-					auto sf = reinterpret_cast<Windows::Storage::StorageFile^>(rawSf);
+					Platform::Object^ obj = reinterpret_cast<Platform::Object^>(rawSf);
+					auto sf = dynamic_cast<Windows::Storage::StorageFile^>(obj);
 					if (sf != nullptr) {
 						mediaSrc = Windows::Media::Core::MediaSource::CreateFromStorageFile(sf);
 					}

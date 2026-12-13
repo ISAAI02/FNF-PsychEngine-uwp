@@ -74,8 +74,8 @@ import crowplexus.hscript.Printer;
 **/
 class PlayState extends MusicBeatState
 {
-	public static var STRUM_X = 48;
-	public static var STRUM_X_MIDDLESCROLL = -272;
+	public static var STRUM_X = 46;
+	public static var STRUM_X_MIDDLESCROLL = -274;
 
 	var _vsliceSavedDownScroll:Null<Bool> = null;
 	var _vsliceSavedMiddleScroll:Null<Bool> = null;
@@ -307,12 +307,11 @@ class PlayState extends MusicBeatState
 		PauseSubState.songName = null; //Reset to default
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
 		HapticUtil.resetNoteHits();
-		BluetoothAudioUtil.refreshState();
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
 		_vsliceSavedDownScroll = ClientPrefs.data.downScroll;
 		_vsliceSavedMiddleScroll = ClientPrefs.data.middleScroll;
-		if (MobileData.mode == 4)
+		if (#if mobile (MobileData.mode == 4) #else false #end)
 		{
 			ClientPrefs.data.downScroll = true;
 			ClientPrefs.data.middleScroll = true;
@@ -1108,7 +1107,7 @@ class PlayState extends MusicBeatState
 				if(!skipArrowStartTween)
 				{
 					notes.forEachAlive(function(note:Note) {
-						if (MobileData.mode == 4 && !note.mustPress)
+						if (#if mobile (MobileData.mode == 4) #else false #end && !note.mustPress)
 						{
 							note.copyAlpha = false;
 							note.visible = false;
@@ -1118,7 +1117,7 @@ class PlayState extends MusicBeatState
 						{
 							note.copyAlpha = false;
 							note.alpha = note.multAlpha;
-							if(ClientPrefs.data.middleScroll && MobileData.mode != 4 && !note.mustPress)
+							if(ClientPrefs.data.middleScroll && #if mobile (MobileData.mode != 4) #else true #end && !note.mustPress)
 								note.alpha *= 0.35;
 						}
 					});
@@ -1459,7 +1458,7 @@ class PlayState extends MusicBeatState
 				swagNote.mustPress = gottaHitNote;
 				swagNote.sustainLength = holdLength;
 				swagNote.noteType = noteType;
-				if (MobileData.mode == 4 && !swagNote.mustPress)
+				if (#if mobile (MobileData.mode == 4) #else false #end && !swagNote.mustPress)
 				{
 					swagNote.visible = false;
 					swagNote.multAlpha = 0;
@@ -1485,7 +1484,7 @@ class PlayState extends MusicBeatState
 						sustainNote.noteType = swagNote.noteType;
 						sustainNote.scrollFactor.set();
 						sustainNote.parent = swagNote;
-						if (MobileData.mode == 4 && !sustainNote.mustPress)
+						if (#if mobile (MobileData.mode == 4) #else false #end && !sustainNote.mustPress)
 						{
 							sustainNote.visible = false;
 							sustainNote.multAlpha = 0;
@@ -1505,7 +1504,7 @@ class PlayState extends MusicBeatState
 								oldNote.resizeByRatio(curStepCrochet / Conductor.stepCrochet);
 							}
 
-							if(MobileData.mode == 4 && !sustainNote.mustPress)
+							if(#if mobile (MobileData.mode == 4) #else false #end && !sustainNote.mustPress)
 							{
 								sustainNote.flipY = false;
 								sustainNote.correctionOffset = swagNote.height / 2;
@@ -1624,7 +1623,7 @@ class PlayState extends MusicBeatState
 	public var skipArrowStartTween:Bool = false; //for lua
 	private function generateStaticArrows(player:Int):Void
 	{
-		var isVSliceMode:Bool = (MobileData.mode == 4);
+		var isVSliceMode:Bool = #if mobile (MobileData.mode == 4) #else false #end;
 		var strumLineX:Float = ClientPrefs.data.middleScroll ? STRUM_X_MIDDLESCROLL : STRUM_X;
 		var strumLineY:Float = ClientPrefs.data.downScroll ? (FlxG.height - 150) : 50;
 		var vslicePlayerX:Array<Float> = [224, 418, 718, 912];
@@ -1879,7 +1878,6 @@ class PlayState extends MusicBeatState
 
 		if (!paused && !endingSong)
 		{
-			BluetoothAudioUtil.poll(elapsed, 0.5);
 			var targetEffOffset:Int = ClientPrefs.getEffectiveNoteOffset();
 			if (targetEffOffset != _appliedNoteOffset)
 			{
@@ -3306,7 +3304,7 @@ class PlayState extends MusicBeatState
 
 		note.wasGoodHit = true;
 
-		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled && !BluetoothAudioUtil.shouldMuteHitsounds())
+		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled)
 			FlxG.sound.play(Paths.sound(note.hitsound), note.hitsoundVolume);
 
 		if(!note.hitCausesMiss) //Common notes

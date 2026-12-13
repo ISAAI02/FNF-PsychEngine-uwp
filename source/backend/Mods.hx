@@ -175,6 +175,7 @@ class Mods
 		#if ACHIEVEMENTS_ALLOWED
 		Achievements.modsAchievementsDirty = true;
 		#end
+		WeekData.clearCache();
 		updatedOnState = false;
 		updateModList();
 	}
@@ -252,6 +253,7 @@ class Mods
 		#if ACHIEVEMENTS_ALLOWED
 		Achievements.modsAchievementsDirty = true;
 		#end
+		WeekData.clearCache();
 
 		// Now save file (only if changed, avoiding redundant synchronous writes)
 		var fileStr:String = '';
