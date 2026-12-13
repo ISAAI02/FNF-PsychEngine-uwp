@@ -54,6 +54,9 @@ class FreeplayState extends MusicBeatState
 
 	override function create()
 	{
+		#if winrt
+		StorageUtil.ensureUSBModsReadyBlocking();
+		#end
 		Paths.clearStoredMemory();
 		
 		persistentUpdate = persistentDraw = true;
@@ -244,23 +247,12 @@ class FreeplayState extends MusicBeatState
 	public static var vocals:FlxSound = null;
 	public static var opponentVocals:FlxSound = null;
 	var holdTime:Float = 0;
-	var _lazyIconCursor:Int = 0;
 
 	var stopMusicPlay:Bool = false;
 	override function update(elapsed:Float)
 	{
 		if(WeekData.weeksList.length < 1)
 			return;
-
-		if (holdTime == 0 && !player.playingMusic)
-		{
-			while (_lazyIconCursor < iconArray.length)
-			{
-				var lazyIcon:HealthIcon = iconArray[_lazyIconCursor++];
-				if (lazyIcon != null && lazyIcon.ensureLoaded())
-					break;
-			}
-		}
 
 		if (FlxG.sound.music.volume < 0.7)
 			FlxG.sound.music.volume += 0.5 * elapsed;
@@ -625,6 +617,7 @@ class FreeplayState extends MusicBeatState
 
 		var min:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected - _drawDistance)));
 		var max:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected + _drawDistance)));
+		var iconLoadBudget:Int = (elapsed == 0.0) ? 999 : 2;
 		for (i in min...max)
 		{
 			var item:Alphabet = grpSongs.members[i];
@@ -633,8 +626,23 @@ class FreeplayState extends MusicBeatState
 			item.y = ((item.targetY - lerpSelected) * 1.3 * item.distancePerItem.y) + item.startPosition.y;
 
 			var icon:HealthIcon = iconArray[i];
-			icon.ensureLoaded();
-			icon.visible = icon.active = true;
+			if (icon.pendingChar != null)
+			{
+				if (iconLoadBudget > 0)
+				{
+					iconLoadBudget--;
+					icon.ensureLoaded();
+					icon.visible = icon.active = true;
+				}
+				else
+				{
+					icon.visible = icon.active = false;
+				}
+			}
+			else
+			{
+				icon.visible = icon.active = true;
+			}
 			_lastVisibles.push(i);
 		}
 	}

@@ -154,6 +154,7 @@ class XboxModsPreloadState extends MusicBeatState
 			}
 
 			StorageUtil.finalizeUSBModsSession();
+			StorageUtil.markUSBModsFinalized();
 			Paths.finalizeModRamCache();
 			Mods.reloadModListOnce();
 			Mods.pushGlobalMods();

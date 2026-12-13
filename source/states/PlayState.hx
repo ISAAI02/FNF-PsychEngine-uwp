@@ -2744,9 +2744,11 @@ class PlayState extends MusicBeatState
 
 		if (comboGroup != null && comboGroup.length == 0)
 		{
-			for (i in 0...16)
+			for (i in 0...32)
 			{
 				var preSpr:FlxSprite = new FlxSprite();
+				preSpr.cameras = comboGroup.cameras;
+				preSpr.scrollFactor.copyFrom(comboGroup.scrollFactor);
 				preSpr.kill();
 				comboGroup.add(preSpr);
 			}
@@ -2757,6 +2759,9 @@ class PlayState extends MusicBeatState
 	{
 		var spr:FlxSprite = comboGroup.recycle(FlxSprite);
 		FlxTween.cancelTweensOf(spr);
+		spr.cameras = comboGroup.cameras;
+		spr.scrollFactor.copyFrom(comboGroup.scrollFactor);
+		spr.origin.set(0, 0);
 		spr.alpha = 1;
 		spr.scale.set(1, 1);
 		spr.offset.set(0, 0);
@@ -2899,6 +2904,10 @@ class PlayState extends MusicBeatState
 			}
 			comboSpr.x = xThing + 50;
 			FlxTween.tween(rating, {alpha: 0}, 0.2 / playbackRate, {
+				onComplete: function(tween:FlxTween)
+				{
+					rating.kill();
+				},
 				startDelay: Conductor.crochet * 0.001 / playbackRate
 			});
 
@@ -2906,7 +2915,6 @@ class PlayState extends MusicBeatState
 				onComplete: function(tween:FlxTween)
 				{
 					comboSpr.kill();
-					rating.kill();
 				},
 				startDelay: Conductor.crochet * 0.002 / playbackRate
 			});

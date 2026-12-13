@@ -2060,6 +2060,83 @@ static void FlushLocalIndexBatch(const std::vector<LocalIndexItem>& items)
 	LeaveCriticalSection(&g_usbLock);
 }
 
+static Windows::Storage::StorageFolder^ ResolveUsbParentFolderMta(const std::wstring& winPath, std::wstring& outLeafName, bool& outInUsbRoot)
+{
+	outLeafName.clear();
+	outInUsbRoot = false;
+	Windows::Storage::StorageFolder^ rootFolder = nullptr;
+	std::wstring rootPrefixLower;
+	std::wstring pathLower = ToLowerWide(winPath);
+	EnterCriticalSection(&g_brokerCacheLock);
+	if (g_brokerUsbModsFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbModsPathLower, false)) {
+		rootFolder = g_brokerUsbModsFolder;
+		rootPrefixLower = g_brokerUsbModsPathLower;
+	} else if (g_brokerUsbXboxFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbXboxPathLower, false)) {
+		rootFolder = g_brokerUsbXboxFolder;
+		rootPrefixLower = g_brokerUsbXboxPathLower;
+	}
+	LeaveCriticalSection(&g_brokerCacheLock);
+
+	if (rootFolder == nullptr) {
+		return nullptr;
+	}
+	outInUsbRoot = true;
+
+	std::wstring rel = winPath.substr(rootPrefixLower.size() + 1);
+	size_t lastSep = rel.find_last_of((wchar_t)92);
+	std::wstring relParent = (lastSep == std::wstring::npos) ? std::wstring() : rel.substr(0, lastSep);
+	outLeafName = (lastSep == std::wstring::npos) ? rel : rel.substr(lastSep + 1);
+	if (outLeafName.empty()) {
+		return nullptr;
+	}
+
+	Windows::Storage::StorageFolder^ parentFolder = rootFolder;
+	if (!relParent.empty()) {
+		std::wstring relParentLower = ToLowerWide(relParent);
+		EnterCriticalSection(&g_brokerCacheLock);
+		auto cit = g_brokerDirCache.find(relParentLower);
+		if (cit != g_brokerDirCache.end()) {
+			parentFolder = cit->second;
+		}
+		LeaveCriticalSection(&g_brokerCacheLock);
+
+		if (parentFolder == nullptr || ToLowerWide(parentFolder->Path ? parentFolder->Path->Data() : L"").find(relParentLower) == std::wstring::npos) {
+			parentFolder = rootFolder;
+			std::wstring built;
+			size_t pos = 0;
+			while (pos <= relParent.size() && parentFolder != nullptr) {
+				size_t nxt = relParent.find((wchar_t)92, pos);
+				std::wstring seg = (nxt == std::wstring::npos) ? relParent.substr(pos) : relParent.substr(pos, nxt - pos);
+				if (!seg.empty()) {
+					built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
+					std::wstring builtLower = ToLowerWide(built);
+					Windows::Storage::StorageFolder^ cached = nullptr;
+					EnterCriticalSection(&g_brokerCacheLock);
+					auto itSub = g_brokerDirCache.find(builtLower);
+					if (itSub != g_brokerDirCache.end()) cached = itSub->second;
+					LeaveCriticalSection(&g_brokerCacheLock);
+
+					if (cached != nullptr) {
+						parentFolder = cached;
+					} else {
+						auto child = FindChildFolderBroker(parentFolder, seg);
+						EnterCriticalSection(&g_brokerCacheLock);
+						g_brokerDirCache[builtLower] = child;
+						LeaveCriticalSection(&g_brokerCacheLock);
+						parentFolder = child;
+					}
+				}
+				if (nxt == std::wstring::npos) break;
+				pos = nxt + 1;
+			}
+			EnterCriticalSection(&g_brokerCacheLock);
+			g_brokerDirCache[relParentLower] = parentFolder;
+			LeaveCriticalSection(&g_brokerCacheLock);
+		}
+	}
+	return parentFolder;
+}
+
 static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned long access, unsigned long share, unsigned long disp)
 {
 	if (winPath.empty()) return (void*)INVALID_HANDLE_VALUE;
@@ -2085,87 +2162,28 @@ static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned l
 	else if (disp == TRUNCATE_EXISTING) hco = HCO_TRUNCATE_EXISTING;
 
 	// 1) Walk relative subdirectories from cached RemovableDevices root and use IStorageFolderHandleAccess FIRST
-	Windows::Storage::StorageFolder^ rootFolder = nullptr;
-	std::wstring rootPrefixLower;
+	std::wstring leafName;
+	bool inUsbRoot = false;
 	std::wstring pathLower = ToLowerWide(winPath);
-	EnterCriticalSection(&g_brokerCacheLock);
-	if (g_brokerUsbModsFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbModsPathLower, false)) {
-		rootFolder = g_brokerUsbModsFolder;
-		rootPrefixLower = g_brokerUsbModsPathLower;
-	} else if (g_brokerUsbXboxFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbXboxPathLower, false)) {
-		rootFolder = g_brokerUsbXboxFolder;
-		rootPrefixLower = g_brokerUsbXboxPathLower;
-	}
-	LeaveCriticalSection(&g_brokerCacheLock);
+	auto parentFolder = ResolveUsbParentFolderMta(winPath, leafName, inUsbRoot);
 
-	if (rootFolder != nullptr) {
-		std::wstring rel = winPath.substr(rootPrefixLower.size() + 1);
-		size_t lastSep = rel.find_last_of((wchar_t)92);
-		std::wstring relParent = (lastSep == std::wstring::npos) ? std::wstring() : rel.substr(0, lastSep);
-		std::wstring leafName = (lastSep == std::wstring::npos) ? rel : rel.substr(lastSep + 1);
-		if (!leafName.empty()) {
-			Windows::Storage::StorageFolder^ parentFolder = rootFolder;
-			if (!relParent.empty()) {
-				std::wstring relParentLower = ToLowerWide(relParent);
-				EnterCriticalSection(&g_brokerCacheLock);
-				auto cit = g_brokerDirCache.find(relParentLower);
-				if (cit != g_brokerDirCache.end()) {
-					parentFolder = cit->second;
-				}
-				LeaveCriticalSection(&g_brokerCacheLock);
-
-				if (parentFolder == nullptr || ToLowerWide(parentFolder->Path ? parentFolder->Path->Data() : L"").find(relParentLower) == std::wstring::npos) {
-					parentFolder = rootFolder;
-					std::wstring built;
-					size_t pos = 0;
-					while (pos <= relParent.size() && parentFolder != nullptr) {
-						size_t nxt = relParent.find((wchar_t)92, pos);
-						std::wstring seg = (nxt == std::wstring::npos) ? relParent.substr(pos) : relParent.substr(pos, nxt - pos);
-						if (!seg.empty()) {
-							built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
-							std::wstring builtLower = ToLowerWide(built);
-							Windows::Storage::StorageFolder^ cached = nullptr;
-							EnterCriticalSection(&g_brokerCacheLock);
-							auto itSub = g_brokerDirCache.find(builtLower);
-							if (itSub != g_brokerDirCache.end()) cached = itSub->second;
-							LeaveCriticalSection(&g_brokerCacheLock);
-
-							if (cached != nullptr) {
-								parentFolder = cached;
-							} else {
-								auto child = FindChildFolderBroker(parentFolder, seg);
-								EnterCriticalSection(&g_brokerCacheLock);
-								g_brokerDirCache[builtLower] = child;
-								LeaveCriticalSection(&g_brokerCacheLock);
-								parentFolder = child;
-							}
-						}
-						if (nxt == std::wstring::npos) break;
-						pos = nxt + 1;
+	if (inUsbRoot) {
+		if (parentFolder != nullptr) {
+			try {
+				Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(parentFolder));
+				Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
+				if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
+					HANDLE hFile = INVALID_HANDLE_VALUE;
+					if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+						return (void*)hFile;
 					}
-					EnterCriticalSection(&g_brokerCacheLock);
-					g_brokerDirCache[relParentLower] = parentFolder;
-					LeaveCriticalSection(&g_brokerCacheLock);
-				}
-			}
-
-			if (parentFolder != nullptr) {
-				try {
-					Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(parentFolder));
-					Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
-					if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
-						HANDLE hFile = INVALID_HANDLE_VALUE;
-						if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+					if (hso != HSO_SHARE_READ) {
+						if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, HSO_SHARE_READ, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
 							return (void*)hFile;
 						}
-						if (hso != HSO_SHARE_READ) {
-							if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, HSO_SHARE_READ, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
-								return (void*)hFile;
-							}
-						}
 					}
-				} catch (...) {}
-			}
+				}
+			} catch (...) {}
 		}
 
 		if (disp == OPEN_EXISTING) {
@@ -2197,6 +2215,59 @@ static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned l
 		LeaveCriticalSection(&g_brokerCacheLock);
 	}
 	return (void*)INVALID_HANDLE_VALUE;
+}
+
+static void* ResolveStorageFileForPathMta(const std::wstring& winPath)
+{
+	if (winPath.empty()) return nullptr;
+	std::wstring leafName;
+	bool inUsbRoot = false;
+	auto parentFolder = ResolveUsbParentFolderMta(winPath, leafName, inUsbRoot);
+	if (!inUsbRoot || parentFolder == nullptr || leafName.empty()) {
+		return nullptr;
+	}
+	try {
+		auto item = WaitOp(parentFolder->TryGetItemAsync(ref new Platform::String(leafName.c_str())), 5000);
+		if (item != nullptr && item->IsOfType(Windows::Storage::StorageItemTypes::File)) {
+			IUnknown* unk = reinterpret_cast<IUnknown*>(item);
+			if (unk != nullptr) {
+				unk->AddRef();
+				return (void*)unk;
+			}
+		}
+	} catch (...) {}
+	return nullptr;
+}
+
+static void* ResolveStorageFileForPathWrapper(const wchar_t* wpath)
+{
+	if (!wpath || !*wpath) return nullptr;
+	EnsureUsbInit();
+
+	std::wstring winPath(wpath);
+	for (auto& c : winPath) { if (c == (wchar_t)47) c = (wchar_t)92; }
+	std::wstring pathLower = ToLowerWide(winPath);
+
+	EnterCriticalSection(&g_brokerCacheLock);
+	bool inUsbScope = IsUnderPrefixWideLower(pathLower, g_brokerUsbModsPathLower, false) ||
+		IsUnderPrefixWideLower(pathLower, g_brokerUsbXboxPathLower, false);
+	LeaveCriticalSection(&g_brokerCacheLock);
+	if (!inUsbScope) {
+		return nullptr;
+	}
+
+	APTTYPE aptType = APTTYPE_CURRENT;
+	APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+	if (SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+		(aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA)) {
+		void* outPtr = nullptr;
+		RunOnMtaFast([&]() {
+			outPtr = ResolveStorageFileForPathMta(winPath);
+		});
+		return outPtr;
+	}
+
+	return ResolveStorageFileForPathMta(winPath);
 }
 
 static void* OpenUsbHandleViaBrokerFallback(const wchar_t* wpath, unsigned long access, unsigned long share, unsigned long disp)
@@ -2254,7 +2325,6 @@ static void RegisterUsbFolderPermissions(
 	g_brokerDirCache.clear();
 	g_brokerMissingFilesLower.clear();
 	g_brokerMissingDirsLower.clear();
-	LeaveCriticalSection(&g_brokerCacheLock);
 	if (xboxFolder != nullptr && xboxFolder->Path != nullptr) {
 		std::wstring p = xboxFolder->Path->Data();
 		while (p.size() > 3 && p.back() == (wchar_t)92) p.pop_back();
@@ -2290,21 +2360,8 @@ static void IndexModMetadataDirsLocal(const std::wstring& modDirWin32, std::vect
 		size_t pos = sd.find_last_of((wchar_t)92);
 		std::wstring leaf = (pos == std::wstring::npos) ? sd : sd.substr(pos + 1);
 		std::wstring lower = ToLowerWide(leaf);
-		if (lower == L"weeks" || lower == L"data" || lower == L"songs" ||
-			lower == L"characters" || lower == L"stages" || lower == L"scripts" ||
-			lower == L"custom_events" || lower == L"custom_notetypes" || lower == L"fonts" ||
-			lower == L"shaders") {
+		if (lower == L"weeks" || lower == L"data" || lower == L"fonts") {
 			CollectDirOneLevelLocal(sd, batch, nullptr);
-		} else if (lower == L"images") {
-			std::vector<std::wstring> imgSubs;
-			CollectDirOneLevelLocal(sd, batch, &imgSubs);
-			for (const auto& isd : imgSubs) {
-				size_t ipos = isd.find_last_of((wchar_t)92);
-				std::wstring ileaf = (ipos == std::wstring::npos) ? isd : isd.substr(ipos + 1);
-				if (ToLowerWide(ileaf) == L"icons") {
-					CollectDirOneLevelLocal(isd, batch, nullptr);
-				}
-			}
 		}
 	}
 }
@@ -2323,21 +2380,8 @@ static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHa
 		std::wstring lower = ToLowerWide(leaf);
 		if (IsReservedModSubfolder(lower)) {
 			outHasLooseRoot = true;
-			if (lower == L"weeks" || lower == L"data" || lower == L"songs" ||
-				lower == L"characters" || lower == L"stages" || lower == L"scripts" ||
-				lower == L"custom_events" || lower == L"custom_notetypes" || lower == L"fonts" ||
-				lower == L"shaders") {
+			if (lower == L"weeks" || lower == L"data" || lower == L"fonts") {
 				CollectDirOneLevelLocal(td, rootBatch, nullptr);
-			} else if (lower == L"images") {
-				std::vector<std::wstring> imgSubs;
-				CollectDirOneLevelLocal(td, rootBatch, &imgSubs);
-				for (const auto& isd : imgSubs) {
-					size_t ipos = isd.find_last_of((wchar_t)92);
-					std::wstring ileaf = (ipos == std::wstring::npos) ? isd : isd.substr(ipos + 1);
-					if (ToLowerWide(ileaf) == L"icons") {
-						CollectDirOneLevelLocal(isd, rootBatch, nullptr);
-					}
-				}
 			}
 		} else {
 			modFolders.push_back(td);
@@ -2400,65 +2444,71 @@ static void StartAsyncUsbSync()
 		try {
 			std::wstring sep(1, (wchar_t)92);
 
-			// 0. Re-hydrate persisted FutureAccessList entries so Xbox OS restores folder permissions
-			try {
-				auto fal = Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList;
-				if (fal != nullptr) {
-					auto entries = fal->Entries;
-					for (unsigned int ei = 0; ei < entries->Size; ++ei) {
-						try {
-							WaitOp(fal->GetItemAsync(entries->GetAt(ei).Token), 3000);
-						} catch (...) {}
-					}
-				}
-			} catch (...) {}
-
-			// 1. Discover USB via KnownFolders::RemovableDevices first, register FutureAccessList, and bind Direct-USB
+			// 1. Discover USB via KnownFolders::RemovableDevices first (skip slow FutureAccessList loop unless empty)
 			std::wstring directUsbModsDir;
 			Windows::Storage::StorageFolder^ fallbackBrokerModsFolder = nullptr;
-			try {
-				auto rem = Windows::Storage::KnownFolders::RemovableDevices;
-				if (rem != nullptr) {
-					auto drives = WaitOp(rem->GetFoldersAsync(), 10000);
-					if (drives != nullptr) {
-						for (unsigned int i = 0; i < drives->Size; ++i) {
-							auto drv = drives->GetAt(i);
-							if (drv == nullptr) continue;
+			auto tryDiscoverRemovable = [&]() {
+				try {
+					auto rem = Windows::Storage::KnownFolders::RemovableDevices;
+					if (rem != nullptr) {
+						auto drives = WaitOp(rem->GetFoldersAsync(), 8000);
+						if (drives != nullptr) {
+							for (unsigned int i = 0; i < drives->Size; ++i) {
+								auto drv = drives->GetAt(i);
+								if (drv == nullptr) continue;
 
-							auto xboxItem = WaitOp(drv->TryGetItemAsync(L"xbox"), 10000);
-							if (xboxItem == nullptr || !xboxItem->IsOfType(Windows::Storage::StorageItemTypes::Folder))
-								continue;
+								auto xboxItem = WaitOp(drv->TryGetItemAsync(L"xbox"), 6000);
+								if (xboxItem == nullptr || !xboxItem->IsOfType(Windows::Storage::StorageItemTypes::Folder))
+									continue;
 
-							auto xboxFolder = safe_cast<Windows::Storage::StorageFolder^>(xboxItem);
-							auto modsItem = WaitOp(xboxFolder->TryGetItemAsync(L"mods"), 10000);
-							if (modsItem == nullptr || !modsItem->IsOfType(Windows::Storage::StorageItemTypes::Folder))
-								continue;
+								auto xboxFolder = safe_cast<Windows::Storage::StorageFolder^>(xboxItem);
+								auto modsItem = WaitOp(xboxFolder->TryGetItemAsync(L"mods"), 6000);
+								if (modsItem == nullptr || !modsItem->IsOfType(Windows::Storage::StorageItemTypes::Folder))
+									continue;
 
-							auto modsFolder = safe_cast<Windows::Storage::StorageFolder^>(modsItem);
-							RegisterUsbFolderPermissions(drv, xboxFolder, modsFolder);
+								auto modsFolder = safe_cast<Windows::Storage::StorageFolder^>(modsItem);
+								RegisterUsbFolderPermissions(drv, xboxFolder, modsFolder);
 
-							if (modsFolder->Path != nullptr && modsFolder->Path->Length() > 0) {
-								std::wstring candidatePath = modsFolder->Path->Data();
-								while (candidatePath.size() > 3 && candidatePath.back() == (wchar_t)92) candidatePath.pop_back();
-								if (HasAnySubdirWin32(candidatePath) || ProbeBrokerFolderReadable(modsFolder)) {
-									directUsbModsDir = candidatePath;
-									break;
+								if (modsFolder->Path != nullptr && modsFolder->Path->Length() > 0) {
+									std::wstring candidatePath = modsFolder->Path->Data();
+									while (candidatePath.size() > 3 && candidatePath.back() == (wchar_t)92) candidatePath.pop_back();
+									if (HasAnySubdirWin32(candidatePath) || ProbeBrokerFolderReadable(modsFolder)) {
+										directUsbModsDir = candidatePath;
+										return;
+									}
 								}
-							}
 
-							auto topFoldersOp = modsFolder->GetFoldersAsync();
-							auto topFilesOp = modsFolder->GetFilesAsync();
-							auto topFolders = WaitOp(topFoldersOp, 15000);
-							auto topFiles = WaitOp(topFilesOp, 15000);
-							bool hasAny = (topFolders != nullptr && topFolders->Size > 0) || (topFiles != nullptr && topFiles->Size > 0);
-							if (hasAny) {
-								fallbackBrokerModsFolder = modsFolder;
-								break;
+								auto topFoldersOp = modsFolder->GetFoldersAsync();
+								auto topFilesOp = modsFolder->GetFilesAsync();
+								auto topFolders = WaitOp(topFoldersOp, 10000);
+								auto topFiles = WaitOp(topFilesOp, 10000);
+								bool hasAny = (topFolders != nullptr && topFolders->Size > 0) || (topFiles != nullptr && topFiles->Size > 0);
+								if (hasAny) {
+									fallbackBrokerModsFolder = modsFolder;
+									return;
+								}
 							}
 						}
 					}
-				}
-			} catch (...) {}
+				} catch (...) {}
+			};
+
+			tryDiscoverRemovable();
+
+			if (directUsbModsDir.empty() && fallbackBrokerModsFolder == nullptr) {
+				try {
+					auto fal = Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList;
+					if (fal != nullptr) {
+						auto entries = fal->Entries;
+						for (unsigned int ei = 0; ei < entries->Size; ++ei) {
+							try {
+								WaitOp(fal->GetItemAsync(entries->GetAt(ei).Token), 600);
+							} catch (...) {}
+						}
+					}
+				} catch (...) {}
+				tryDiscoverRemovable();
+			}
 
 			// 2. Drive-letter Direct-USB FromApp fallback (e.g. D:/xbox/mods or E:/xbox/mods)
 			if (directUsbModsDir.empty()) {
@@ -2921,6 +2971,11 @@ static bool IsDirectUsbMode()
 }
 
 } // namespace psych_uwp_usb
+
+extern "C" void* PsychUwpResolveStorageFileForPath(const wchar_t* wpath)
+{
+	return psych_uwp_usb::ResolveStorageFileForPathWrapper(wpath);
+}
 ')
 #end
 /**
@@ -2954,11 +3009,55 @@ class StorageUtil
 
 	#if winrt
 	private static var _cachedXboxRoot:String = null;
+	private static var _usbSessionFinalized:Bool = false;
 
 	public static function startInitialUSBModsLoad():Void
 	{
 		_cachedXboxRoot = null;
+		_usbSessionFinalized = false;
 		untyped __cpp__('psych_uwp_usb::StartAsyncUsbSync()');
+	}
+
+	public static function markUSBModsFinalized():Void
+	{
+		_usbSessionFinalized = true;
+	}
+
+	public static function pollBackgroundUSBModsReady():Bool
+	{
+		if (_usbSessionFinalized)
+			return true;
+
+		backend.Paths.drainPendingModRamEntries();
+		if (getUSBLoadState() == 2)
+		{
+			_usbSessionFinalized = true;
+			finalizeUSBModsSession();
+			backend.Paths.finalizeModRamCache();
+			backend.Mods.reloadModListOnce();
+			backend.Mods.pushGlobalMods();
+			backend.Mods.loadTopMod();
+			backend.Language.reloadPhrases();
+			return true;
+		}
+		return false;
+	}
+
+	public static function ensureUSBModsReadyBlocking(maxWaitMs:Int = 4000):Void
+	{
+		if (pollBackgroundUSBModsReady())
+			return;
+
+		if (getUSBLoadState() == 0)
+			startInitialUSBModsLoad();
+
+		final deadline:Float = haxe.Timer.stamp() + (maxWaitMs / 1000.0);
+		while (!pollBackgroundUSBModsReady())
+		{
+			if (haxe.Timer.stamp() >= deadline)
+				break;
+			Sys.sleep(0.01);
+		}
 	}
 
 	public static function needsSongModSync(mods:Array<String>, songs:Array<String>, onlyAudio:Bool = false):Bool

@@ -45,6 +45,9 @@ class StoryMenuState extends MusicBeatState
 
 	override function create()
 	{
+		#if winrt
+		StorageUtil.ensureUSBModsReadyBlocking();
+		#end
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
 

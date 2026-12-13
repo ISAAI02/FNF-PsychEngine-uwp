@@ -55,6 +55,9 @@ class ModsMenuState extends MusicBeatState
 	}
 	override function create()
 	{
+		#if winrt
+		StorageUtil.ensureUSBModsReadyBlocking();
+		#end
 		var daButton:String = "BACKSPACE";
 
 		#if winrt
