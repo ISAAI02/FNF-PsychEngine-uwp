@@ -163,15 +163,15 @@ class NoteOffsetState extends MusicBeatState
 		changeModeText.cameras = [camHUD];
 		add(changeModeText);
 		
-		controllerPointer = new FlxShapeCircle(0, 0, 20, {thickness: 0}, FlxColor.WHITE);
-		controllerPointer.offset.set(20, 20);
+		controllerPointer = new FlxShapeCircle(0, 0, 14, {thickness: 2, color: FlxColor.BLACK}, FlxColor.WHITE);
+		controllerPointer.offset.set(14, 14);
 		controllerPointer.screenCenter();
-		controllerPointer.alpha = 0.6;
+		controllerPointer.alpha = 0.85;
 		controllerPointer.cameras = [camHUD];
 		add(controllerPointer);
 		
 		updateMode();
-		_lastControllerMode = true;
+		_lastControllerMode = controls.controllerMode;
 
 		Conductor.bpm = 128.0;
 		FlxG.sound.playMusic(Paths.music('offsetSong'), 1, true);
@@ -197,8 +197,26 @@ class NoteOffsetState extends MusicBeatState
 				addNum = 3;
 		}
 
-		if(FlxG.gamepads.anyJustPressed(ANY)) controls.controllerMode = true;
-		else if(FlxG.mouse.justPressed) controls.controllerMode = false;
+		var rightStickX:Float = 0;
+		var rightStickY:Float = 0;
+		var rightStickActive:Bool = false;
+		for (gamepad in FlxG.gamepads.getActiveGamepads())
+		{
+			var rx:Float = gamepad.getXAxis(RIGHT_ANALOG_STICK);
+			var ry:Float = gamepad.getYAxis(RIGHT_ANALOG_STICK);
+			if (Math.abs(rx) < 0.15) rx = 0;
+			if (Math.abs(ry) < 0.15) ry = 0;
+			if (rx != 0 || ry != 0)
+			{
+				rightStickX = rx;
+				rightStickY = ry;
+				rightStickActive = true;
+				break;
+			}
+		}
+
+		if (rightStickActive || FlxG.gamepads.anyJustPressed(ANY)) controls.controllerMode = true;
+		else if (FlxG.mouse.justPressed) controls.controllerMode = false;
 
 		if(controls.controllerMode != _lastControllerMode)
 		{
@@ -244,10 +262,10 @@ class NoteOffsetState extends MusicBeatState
 						FlxG.gamepads.anyJustPressed(DPAD_UP),
 						FlxG.gamepads.anyJustPressed(DPAD_DOWN),
 					
-						FlxG.gamepads.anyJustPressed(RIGHT_STICK_DIGITAL_LEFT),
-						FlxG.gamepads.anyJustPressed(RIGHT_STICK_DIGITAL_RIGHT),
-						FlxG.gamepads.anyJustPressed(RIGHT_STICK_DIGITAL_UP),
-						FlxG.gamepads.anyJustPressed(RIGHT_STICK_DIGITAL_DOWN)
+						FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_LEFT),
+						FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_RIGHT),
+						FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_UP),
+						FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_DOWN)
 					];
 				}
 
@@ -282,25 +300,22 @@ class NoteOffsetState extends MusicBeatState
 				}
 			}
 			
-			// controller things
-			var analogX:Float = 0;
-			var analogY:Float = 0;
-			var analogMoved:Bool = false;
+			// controller things (Right Stick cursor + A button left click/drag)
+			var analogX:Float = rightStickX;
+			var analogY:Float = rightStickY;
+			var analogMoved:Bool = rightStickActive;
 			var gamepadPressed:Bool = false;
 			var gamepadReleased:Bool = false;
 			if(controls.controllerMode)
 			{
-				for (gamepad in FlxG.gamepads.getActiveGamepads())
-				{
-					analogX = gamepad.getXAxis(LEFT_ANALOG_STICK);
-					analogY = gamepad.getYAxis(LEFT_ANALOG_STICK);
-					analogMoved = (analogX != 0 || analogY != 0);
-					if(analogMoved) break;
-				}
-				controllerPointer.x = Math.max(0, Math.min(FlxG.width, controllerPointer.x + analogX * 1000 * elapsed));
-				controllerPointer.y = Math.max(0, Math.min(FlxG.height, controllerPointer.y + analogY * 1000 * elapsed));
-				gamepadPressed = !FlxG.gamepads.anyJustPressed(START) && controls.ACCEPT;
-				gamepadReleased = !FlxG.gamepads.anyJustReleased(START) && controls.justReleased('accept');
+				controllerPointer.x = Math.max(0, Math.min(FlxG.width, controllerPointer.x + analogX * 950 * elapsed));
+				controllerPointer.y = Math.max(0, Math.min(FlxG.height, controllerPointer.y + analogY * 950 * elapsed));
+				var aHeld:Bool = FlxG.gamepads.anyPressed(A);
+				controllerPointer.alpha = aHeld ? 1.0 : 0.85;
+				var pScale:Float = aHeld ? 0.85 : 1.0;
+				controllerPointer.scale.set(pScale, pScale);
+				gamepadPressed = FlxG.gamepads.anyJustPressed(A);
+				gamepadReleased = FlxG.gamepads.anyJustReleased(A) || (!aHeld && holdingObjectType != null && !FlxG.mouse.pressed);
 			}
 			//
 
