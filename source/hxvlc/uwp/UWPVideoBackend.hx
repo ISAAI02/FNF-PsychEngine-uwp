@@ -607,11 +607,13 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 						FILE_SHARE_READ | FILE_SHARE_WRITE,
 						FILE_SHARE_READ
 					};
-					HANDLE hFile = INVALID_HANDLE_VALUE;
-					for (int si = 0; si < 3 && hFile == INVALID_HANDLE_VALUE; ++si) {
+					HANDLE hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, shareAttempts[0], OPEN_EXISTING, &ext);
+					DWORD lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+					for (int si = 1; si < 3 && hFile == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++si) {
 						hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, shareAttempts[si], OPEN_EXISTING, &ext);
+						lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
 					}
-					if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != nullptr) {
+					if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != nullptr) {
 						hFile = (HANDLE)g_psych_uwp_broker_open_fn(winPath.c_str(), (unsigned long)GENERIC_READ, (unsigned long)FILE_SHARE_READ, (unsigned long)OPEN_EXISTING);
 					}
 					if (hFile != INVALID_HANDLE_VALUE) {

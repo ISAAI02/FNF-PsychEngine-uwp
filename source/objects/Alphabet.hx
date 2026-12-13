@@ -282,14 +282,14 @@ class AlphaCharacter extends FlxSprite
 	public static function loadAlphabetData(request:String = 'alphabet')
 	{
 		var path:String = Paths.getPath('images/$request.json');
-		if(#if MODS_ALLOWED !FileSystem.exists(path) && #end !Assets.exists(path, TEXT))
+		if(#if MODS_ALLOWED !Paths.fastModOrDiskExists(path) && #end !Assets.exists(path, TEXT))
 			path = Paths.getPath('images/alphabet.json');
 
 		allLetters = new Map<String, Null<Letter>>();
 		try
 		{
 			#if MODS_ALLOWED
-			var data:Dynamic = Json.parse(FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path));
+			var data:Dynamic = Json.parse(Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path));
 			#else
 			var data:Dynamic = Json.parse(Assets.getText(path));
 			#end

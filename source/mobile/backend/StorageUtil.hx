@@ -158,6 +158,13 @@ static Windows::Storage::StorageFolder^ g_brokerUsbModsFolder = nullptr;
 static std::wstring g_brokerUsbXboxPathLower;
 static std::wstring g_brokerUsbModsPathLower;
 static std::unordered_map<std::wstring, Windows::Storage::StorageFolder^> g_brokerDirCache;
+static std::unordered_set<std::wstring> g_brokerMissingFilesLower;
+static std::unordered_set<std::wstring> g_brokerMissingDirsLower;
+static CRITICAL_SECTION g_mtaCallLock;
+static HANDLE g_mtaReqEvent = nullptr;
+static HANDLE g_mtaDoneEvent = nullptr;
+static const std::function<void()>* g_mtaPendingTask = nullptr;
+static bool g_mtaWorkerStarted = false;
 static bool g_hasLooseRootMod = false;
 static std::set<std::wstring> g_fullySyncedMods;
 static std::set<std::wstring> g_syncedSongs;
@@ -481,7 +488,11 @@ static std::string SafeReadDirWin32Joined(const char* utf8Dir)
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) {
-		return ListBrokerDirEntriesFallback(dir, false);
+		DWORD lastErr = GetLastError();
+		if (lastErr == ERROR_ACCESS_DENIED) {
+			return ListBrokerDirEntriesFallback(dir, false);
+		}
+		return std::string();
 	}
 
 	std::string out;
@@ -509,7 +520,11 @@ static std::string ListDirTypedFromAppJoined(const char* utf8Dir)
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h == INVALID_HANDLE_VALUE) {
-		return ListBrokerDirEntriesFallback(dir, true);
+		DWORD lastErr = GetLastError();
+		if (lastErr == ERROR_ACCESS_DENIED) {
+			return ListBrokerDirEntriesFallback(dir, true);
+		}
+		return std::string();
 	}
 
 	std::string out;
@@ -583,6 +598,8 @@ static void ResetUsbSessionTrackingLocked()
 	g_brokerUsbXboxPathLower.clear();
 	g_brokerUsbModsPathLower.clear();
 	g_brokerDirCache.clear();
+	g_brokerMissingFilesLower.clear();
+	g_brokerMissingDirsLower.clear();
 	LeaveCriticalSection(&g_brokerCacheLock);
 	g_hasLooseRootMod = false;
 	g_fullySyncedMods.clear();
@@ -600,6 +617,7 @@ static BOOL CALLBACK InitUsbGlobals(PINIT_ONCE, PVOID, PVOID*)
 {
 	InitializeCriticalSection(&g_usbLock);
 	InitializeCriticalSection(&g_brokerCacheLock);
+	InitializeCriticalSection(&g_mtaCallLock);
 	g_psych_uwp_broker_open_fn = &OpenUsbHandleViaBrokerFallback;
 	try {
 		Windows::ApplicationModel::Core::CoreApplication::Exiting +=
@@ -1831,7 +1849,15 @@ static std::string ListBrokerDirEntriesMta(const std::wstring& dirWin32, bool ty
 {
 	std::wstring prefixLower;
 	auto folder = ResolveBrokerFolderForWinPathMta(dirWin32, prefixLower);
-	if (folder == nullptr) return std::string();
+	if (folder == nullptr) {
+		std::wstring cleanLower = ToLowerWide(dirWin32);
+		for (auto& c : cleanLower) { if (c == (wchar_t)47) c = (wchar_t)92; }
+		while (cleanLower.size() > 3 && cleanLower.back() == (wchar_t)92) cleanLower.pop_back();
+		EnterCriticalSection(&g_brokerCacheLock);
+		g_brokerMissingDirsLower.insert(cleanLower);
+		LeaveCriticalSection(&g_brokerCacheLock);
+		return std::string();
+	}
 
 	std::string out;
 	try {
@@ -1875,21 +1901,84 @@ static std::string ListBrokerDirEntriesMta(const std::wstring& dirWin32, bool ty
 	return out;
 }
 
+static bool IsUnderPrefixWideLower(const std::wstring& pathLower, const std::wstring& prefixLower, bool allowExact)
+{
+	if (prefixLower.empty()) return false;
+	if (pathLower.size() == prefixLower.size()) {
+		return allowExact && (pathLower == prefixLower);
+	}
+	return pathLower.size() > prefixLower.size() + 1 &&
+		pathLower.compare(0, prefixLower.size(), prefixLower) == 0 &&
+		pathLower[prefixLower.size()] == (wchar_t)92;
+}
+
+static void RunOnMtaFast(const std::function<void()>& fn)
+{
+	EnsureUsbInit();
+	EnterCriticalSection(&g_mtaCallLock);
+	if (!g_mtaWorkerStarted) {
+		g_mtaReqEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+		g_mtaDoneEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+		if (g_mtaReqEvent != nullptr && g_mtaDoneEvent != nullptr) {
+			g_mtaWorkerStarted = true;
+			std::thread([]() {
+				RoInitialize(RO_INIT_MULTITHREADED);
+				for (;;) {
+					WaitForSingleObjectEx(g_mtaReqEvent, INFINITE, FALSE);
+					const std::function<void()>* task = g_mtaPendingTask;
+					g_mtaPendingTask = nullptr;
+					if (task != nullptr) {
+						try { (*task)(); } catch (...) {}
+					}
+					SetEvent(g_mtaDoneEvent);
+				}
+			}).detach();
+		}
+	}
+	if (g_mtaWorkerStarted) {
+		g_mtaPendingTask = &fn;
+		SetEvent(g_mtaReqEvent);
+		WaitForSingleObjectEx(g_mtaDoneEvent, INFINITE, FALSE);
+		LeaveCriticalSection(&g_mtaCallLock);
+		return;
+	}
+	LeaveCriticalSection(&g_mtaCallLock);
+	std::thread([&]() {
+		RoInitialize(RO_INIT_MULTITHREADED);
+		fn();
+	}).join();
+}
+
 static std::string ListBrokerDirEntriesFallback(const std::wstring& dirWin32, bool typed)
 {
 	if (dirWin32.empty()) return std::string();
+	EnsureUsbInit();
+
+	std::wstring clean = dirWin32;
+	for (auto& c : clean) { if (c == (wchar_t)47) c = (wchar_t)92; }
+	while (clean.size() > 3 && clean.back() == (wchar_t)92) clean.pop_back();
+	std::wstring cleanLower = ToLowerWide(clean);
+
+	EnterCriticalSection(&g_brokerCacheLock);
+	bool inUsbScope = IsUnderPrefixWideLower(cleanLower, g_brokerUsbModsPathLower, true) ||
+		IsUnderPrefixWideLower(cleanLower, g_brokerUsbXboxPathLower, true);
+	bool alreadyMissing = inUsbScope && (g_brokerMissingDirsLower.find(cleanLower) != g_brokerMissingDirsLower.end());
+	LeaveCriticalSection(&g_brokerCacheLock);
+	if (!inUsbScope || alreadyMissing) {
+		return std::string();
+	}
+
 	APTTYPE aptType = APTTYPE_CURRENT;
 	APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
 	if (SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
 		(aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA)) {
 		std::string result;
-		std::thread([&]() {
-			RoInitialize(RO_INIT_MULTITHREADED);
-			result = ListBrokerDirEntriesMta(dirWin32, typed);
-		}).join();
+		RunOnMtaFast([&]() {
+			result = ListBrokerDirEntriesMta(clean, typed);
+		});
 		return result;
 	}
-	return ListBrokerDirEntriesMta(dirWin32, typed);
+	return ListBrokerDirEntriesMta(clean, typed);
 }
 
 static void CollectDirOneLevelLocal(
@@ -1916,7 +2005,7 @@ static void CollectDirOneLevelLocal(
 			}
 		} while (FindNextFileW(h, &fd));
 		FindClose(h);
-	} else {
+	} else if (GetLastError() == ERROR_ACCESS_DENIED) {
 		std::wstring prefixLower;
 		auto folder = ResolveBrokerFolderForWinPathMta(dirWin32, prefixLower);
 		if (folder != nullptr) {
@@ -1995,7 +2084,99 @@ static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned l
 	else if (disp == CREATE_NEW) hco = HCO_CREATE_NEW;
 	else if (disp == TRUNCATE_EXISTING) hco = HCO_TRUNCATE_EXISTING;
 
-	// 1) Try StorageFile::GetFileFromPathAsync -> IStorageItemHandleAccess
+	// 1) Walk relative subdirectories from cached RemovableDevices root and use IStorageFolderHandleAccess FIRST
+	Windows::Storage::StorageFolder^ rootFolder = nullptr;
+	std::wstring rootPrefixLower;
+	std::wstring pathLower = ToLowerWide(winPath);
+	EnterCriticalSection(&g_brokerCacheLock);
+	if (g_brokerUsbModsFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbModsPathLower, false)) {
+		rootFolder = g_brokerUsbModsFolder;
+		rootPrefixLower = g_brokerUsbModsPathLower;
+	} else if (g_brokerUsbXboxFolder != nullptr && IsUnderPrefixWideLower(pathLower, g_brokerUsbXboxPathLower, false)) {
+		rootFolder = g_brokerUsbXboxFolder;
+		rootPrefixLower = g_brokerUsbXboxPathLower;
+	}
+	LeaveCriticalSection(&g_brokerCacheLock);
+
+	if (rootFolder != nullptr) {
+		std::wstring rel = winPath.substr(rootPrefixLower.size() + 1);
+		size_t lastSep = rel.find_last_of((wchar_t)92);
+		std::wstring relParent = (lastSep == std::wstring::npos) ? std::wstring() : rel.substr(0, lastSep);
+		std::wstring leafName = (lastSep == std::wstring::npos) ? rel : rel.substr(lastSep + 1);
+		if (!leafName.empty()) {
+			Windows::Storage::StorageFolder^ parentFolder = rootFolder;
+			if (!relParent.empty()) {
+				std::wstring relParentLower = ToLowerWide(relParent);
+				EnterCriticalSection(&g_brokerCacheLock);
+				auto cit = g_brokerDirCache.find(relParentLower);
+				if (cit != g_brokerDirCache.end()) {
+					parentFolder = cit->second;
+				}
+				LeaveCriticalSection(&g_brokerCacheLock);
+
+				if (parentFolder == nullptr || ToLowerWide(parentFolder->Path ? parentFolder->Path->Data() : L"").find(relParentLower) == std::wstring::npos) {
+					parentFolder = rootFolder;
+					std::wstring built;
+					size_t pos = 0;
+					while (pos <= relParent.size() && parentFolder != nullptr) {
+						size_t nxt = relParent.find((wchar_t)92, pos);
+						std::wstring seg = (nxt == std::wstring::npos) ? relParent.substr(pos) : relParent.substr(pos, nxt - pos);
+						if (!seg.empty()) {
+							built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
+							std::wstring builtLower = ToLowerWide(built);
+							Windows::Storage::StorageFolder^ cached = nullptr;
+							EnterCriticalSection(&g_brokerCacheLock);
+							auto itSub = g_brokerDirCache.find(builtLower);
+							if (itSub != g_brokerDirCache.end()) cached = itSub->second;
+							LeaveCriticalSection(&g_brokerCacheLock);
+
+							if (cached != nullptr) {
+								parentFolder = cached;
+							} else {
+								auto child = FindChildFolderBroker(parentFolder, seg);
+								EnterCriticalSection(&g_brokerCacheLock);
+								g_brokerDirCache[builtLower] = child;
+								LeaveCriticalSection(&g_brokerCacheLock);
+								parentFolder = child;
+							}
+						}
+						if (nxt == std::wstring::npos) break;
+						pos = nxt + 1;
+					}
+					EnterCriticalSection(&g_brokerCacheLock);
+					g_brokerDirCache[relParentLower] = parentFolder;
+					LeaveCriticalSection(&g_brokerCacheLock);
+				}
+			}
+
+			if (parentFolder != nullptr) {
+				try {
+					Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(parentFolder));
+					Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
+					if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
+						HANDLE hFile = INVALID_HANDLE_VALUE;
+						if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+							return (void*)hFile;
+						}
+						if (hso != HSO_SHARE_READ) {
+							if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, HSO_SHARE_READ, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
+								return (void*)hFile;
+							}
+						}
+					}
+				} catch (...) {}
+			}
+		}
+
+		if (disp == OPEN_EXISTING) {
+			EnterCriticalSection(&g_brokerCacheLock);
+			g_brokerMissingFilesLower.insert(pathLower);
+			LeaveCriticalSection(&g_brokerCacheLock);
+		}
+		return (void*)INVALID_HANDLE_VALUE;
+	}
+
+	// 2) Fallback only if rootFolder == nullptr: StorageFile::GetFileFromPathAsync -> IStorageItemHandleAccess
 	try {
 		auto sf = WaitOp(Windows::Storage::StorageFile::GetFileFromPathAsync(ref new Platform::String(winPath.c_str())), 8000);
 		if (sf != nullptr) {
@@ -2010,121 +2191,41 @@ static void* OpenUsbHandleViaBrokerOnMta(const std::wstring& winPath, unsigned l
 		}
 	} catch (...) {}
 
-	// 2) Walk relative subdirectories from cached RemovableDevices root and use IStorageFolderHandleAccess
-	Windows::Storage::StorageFolder^ rootFolder = nullptr;
-	std::wstring rootPrefixLower;
-	EnterCriticalSection(&g_brokerCacheLock);
-	std::wstring pathLower = ToLowerWide(winPath);
-	if (g_brokerUsbModsFolder != nullptr && !g_brokerUsbModsPathLower.empty() &&
-		pathLower.size() > g_brokerUsbModsPathLower.size() + 1 &&
-		pathLower.compare(0, g_brokerUsbModsPathLower.size(), g_brokerUsbModsPathLower) == 0 &&
-		pathLower[g_brokerUsbModsPathLower.size()] == (wchar_t)92) {
-		rootFolder = g_brokerUsbModsFolder;
-		rootPrefixLower = g_brokerUsbModsPathLower;
-	} else if (g_brokerUsbXboxFolder != nullptr && !g_brokerUsbXboxPathLower.empty() &&
-		pathLower.size() > g_brokerUsbXboxPathLower.size() + 1 &&
-		pathLower.compare(0, g_brokerUsbXboxPathLower.size(), g_brokerUsbXboxPathLower) == 0 &&
-		pathLower[g_brokerUsbXboxPathLower.size()] == (wchar_t)92) {
-		rootFolder = g_brokerUsbXboxFolder;
-		rootPrefixLower = g_brokerUsbXboxPathLower;
-	}
-	LeaveCriticalSection(&g_brokerCacheLock);
-
-	if (rootFolder == nullptr) {
-		return (void*)INVALID_HANDLE_VALUE;
-	}
-
-	std::wstring rel = winPath.substr(rootPrefixLower.size() + 1);
-	size_t lastSep = rel.find_last_of((wchar_t)92);
-	std::wstring relParent = (lastSep == std::wstring::npos) ? std::wstring() : rel.substr(0, lastSep);
-	std::wstring leafName = (lastSep == std::wstring::npos) ? rel : rel.substr(lastSep + 1);
-	if (leafName.empty()) {
-		return (void*)INVALID_HANDLE_VALUE;
-	}
-
-	Windows::Storage::StorageFolder^ parentFolder = rootFolder;
-	if (!relParent.empty()) {
-		std::wstring relParentLower = ToLowerWide(relParent);
+	if (disp == OPEN_EXISTING) {
 		EnterCriticalSection(&g_brokerCacheLock);
-		auto cit = g_brokerDirCache.find(relParentLower);
-		if (cit != g_brokerDirCache.end()) {
-			parentFolder = cit->second;
-		}
+		g_brokerMissingFilesLower.insert(pathLower);
 		LeaveCriticalSection(&g_brokerCacheLock);
-
-		if (parentFolder == nullptr || ToLowerWide(parentFolder->Path ? parentFolder->Path->Data() : L"").find(relParentLower) == std::wstring::npos) {
-			parentFolder = rootFolder;
-			std::wstring built;
-			size_t pos = 0;
-			while (pos <= relParent.size() && parentFolder != nullptr) {
-				size_t nxt = relParent.find((wchar_t)92, pos);
-				std::wstring seg = (nxt == std::wstring::npos) ? relParent.substr(pos) : relParent.substr(pos, nxt - pos);
-				if (!seg.empty()) {
-					built = built.empty() ? seg : (built + std::wstring(1, (wchar_t)92) + seg);
-					std::wstring builtLower = ToLowerWide(built);
-					Windows::Storage::StorageFolder^ cached = nullptr;
-					EnterCriticalSection(&g_brokerCacheLock);
-					auto itSub = g_brokerDirCache.find(builtLower);
-					if (itSub != g_brokerDirCache.end()) cached = itSub->second;
-					LeaveCriticalSection(&g_brokerCacheLock);
-
-					if (cached != nullptr) {
-						parentFolder = cached;
-					} else {
-						auto child = FindChildFolderBroker(parentFolder, seg);
-						EnterCriticalSection(&g_brokerCacheLock);
-						g_brokerDirCache[builtLower] = child;
-						LeaveCriticalSection(&g_brokerCacheLock);
-						parentFolder = child;
-					}
-				}
-				if (nxt == std::wstring::npos) break;
-				pos = nxt + 1;
-			}
-			EnterCriticalSection(&g_brokerCacheLock);
-			g_brokerDirCache[relParentLower] = parentFolder;
-			LeaveCriticalSection(&g_brokerCacheLock);
-		}
 	}
-
-	if (parentFolder == nullptr) {
-		return (void*)INVALID_HANDLE_VALUE;
-	}
-
-	try {
-		Microsoft::WRL::ComPtr<IUnknown> unk(reinterpret_cast<IUnknown*>(parentFolder));
-		Microsoft::WRL::ComPtr<IStorageFolderHandleAccess> folderAccess;
-		if (SUCCEEDED(unk.As(&folderAccess)) && folderAccess) {
-			HANDLE hFile = INVALID_HANDLE_VALUE;
-			if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, hso, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
-				return (void*)hFile;
-			}
-			if (hso != HSO_SHARE_READ) {
-				if (SUCCEEDED(folderAccess->Create(leafName.c_str(), hco, hao, HSO_SHARE_READ, HO_SEQUENTIAL_SCAN, nullptr, &hFile)) && hFile != INVALID_HANDLE_VALUE) {
-					return (void*)hFile;
-				}
-			}
-		}
-	} catch (...) {}
-
 	return (void*)INVALID_HANDLE_VALUE;
 }
 
 static void* OpenUsbHandleViaBrokerFallback(const wchar_t* wpath, unsigned long access, unsigned long share, unsigned long disp)
 {
 	if (!wpath || !*wpath) return (void*)INVALID_HANDLE_VALUE;
+	EnsureUsbInit();
+
 	std::wstring winPath(wpath);
 	for (auto& c : winPath) { if (c == (wchar_t)47) c = (wchar_t)92; }
+	std::wstring pathLower = ToLowerWide(winPath);
+
+	EnterCriticalSection(&g_brokerCacheLock);
+	bool inUsbScope = IsUnderPrefixWideLower(pathLower, g_brokerUsbModsPathLower, false) ||
+		IsUnderPrefixWideLower(pathLower, g_brokerUsbXboxPathLower, false);
+	bool alreadyMissing = inUsbScope && (disp == OPEN_EXISTING) &&
+		(g_brokerMissingFilesLower.find(pathLower) != g_brokerMissingFilesLower.end());
+	LeaveCriticalSection(&g_brokerCacheLock);
+	if (!inUsbScope || alreadyMissing) {
+		return (void*)INVALID_HANDLE_VALUE;
+	}
 
 	APTTYPE aptType = APTTYPE_CURRENT;
 	APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
 	if (SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
 		(aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA)) {
 		void* outHandle = (void*)INVALID_HANDLE_VALUE;
-		std::thread([&]() {
-			RoInitialize(RO_INIT_MULTITHREADED);
+		RunOnMtaFast([&]() {
 			outHandle = OpenUsbHandleViaBrokerOnMta(winPath, access, share, disp);
-		}).join();
+		});
 		return outHandle;
 	}
 
@@ -2151,6 +2252,9 @@ static void RegisterUsbFolderPermissions(
 	g_brokerUsbXboxPathLower.clear();
 	g_brokerUsbModsPathLower.clear();
 	g_brokerDirCache.clear();
+	g_brokerMissingFilesLower.clear();
+	g_brokerMissingDirsLower.clear();
+	LeaveCriticalSection(&g_brokerCacheLock);
 	if (xboxFolder != nullptr && xboxFolder->Path != nullptr) {
 		std::wstring p = xboxFolder->Path->Data();
 		while (p.size() > 3 && p.back() == (wchar_t)92) p.pop_back();

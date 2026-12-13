@@ -49,7 +49,7 @@ class MenuCharacter extends FlxSprite
 				var characterPath:String = 'images/menucharacters/' + character + '.json';
 
 				var path:String = Paths.getPath(characterPath, TEXT);
-				if (#if MODS_ALLOWED !FileSystem.exists(path) && #end !Assets.exists(path))
+				if (#if MODS_ALLOWED !Paths.fastModOrDiskExists(path) && #end !Assets.exists(path))
 				{
 					path = Paths.getSharedPath('images/menucharacters/' + DEFAULT_CHARACTER + '.json'); //If a character couldn't be found, change him to BF just to prevent a crash
 					color = FlxColor.BLACK;
@@ -60,7 +60,7 @@ class MenuCharacter extends FlxSprite
 				try
 				{
 					#if MODS_ALLOWED
-					charFile = Json.parse(FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path));
+					charFile = Json.parse(Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path));
 					#else
 					charFile = Json.parse(Assets.getText(path));
 					#end

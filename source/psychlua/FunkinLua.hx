@@ -1251,7 +1251,7 @@ class FunkinLua {
 			#if TRANSLATIONS_ALLOWED
 			path = Paths.getPath('data/$songPath/${dialogueFile}_${ClientPrefs.data.language}.json', TEXT);
 			#if MODS_ALLOWED
-			if(!FileSystem.exists(path))
+			if(!Paths.fastExists(path))
 			#else
 			if(!Assets.exists(path, TEXT))
 			#end
@@ -1261,7 +1261,7 @@ class FunkinLua {
 			luaTrace('startDialogue: Trying to load dialogue: ' + path);
 
 			#if MODS_ALLOWED
-			if(FileSystem.exists(path))
+			if(Paths.fastExists(path))
 			#else
 			if(Assets.exists(path, TEXT))
 			#end
@@ -1583,7 +1583,7 @@ class FunkinLua {
 		}
 
 		try{
-			var isString:Bool = !FileSystem.exists(scriptName);
+			var isString:Bool = !Paths.fastExists(scriptName);
 			var result:Dynamic = null;
 			if(!isString)
 				result = LuaL.dofile(lua, scriptName);
@@ -1766,7 +1766,7 @@ class FunkinLua {
 		if(!scriptFile.endsWith(ext)) scriptFile += ext;
 		var path:String = Paths.getPath(scriptFile, TEXT);
 		#if MODS_ALLOWED
-		if(FileSystem.exists(path))
+		if(Paths.fastExists(path))
 		#else
 		if(Assets.exists(path, TEXT))
 		#end
@@ -1774,7 +1774,7 @@ class FunkinLua {
 			return path;
 		}
 		#if MODS_ALLOWED
-		else if(FileSystem.exists(scriptFile))
+		else if(Paths.fastExists(scriptFile))
 		#else
 		else if(Assets.exists(scriptFile, TEXT))
 		#end
@@ -1839,21 +1839,21 @@ class FunkinLua {
 
 		for (folder in foldersToCheck)
 		{
-			if(FileSystem.exists(folder))
+			if(Paths.fastExists(folder))
 			{
 				var frag:String = folder + name + '.frag';
 				var vert:String = folder + name + '.vert';
 				var found:Bool = false;
-				if(FileSystem.exists(frag))
+				if(Paths.fastExists(frag))
 				{
-					frag = File.getContent(frag);
+					frag = Paths.getCachedText(frag);
 					found = true;
 				}
 				else frag = null;
 
-				if(FileSystem.exists(vert))
+				if(Paths.fastExists(vert))
 				{
-					vert = File.getContent(vert);
+					vert = Paths.getCachedText(vert);
 					found = true;
 				}
 				else vert = null;

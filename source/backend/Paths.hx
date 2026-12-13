@@ -10,6 +10,10 @@ import openfl.display.BitmapData;
 import openfl.display3D.textures.RectangleTexture;
 import openfl.utils.AssetType;
 import openfl.utils.Assets as OpenFlAssets;
+#if sys
+import openfl.text.Font as OpenFlFont;
+import openfl.utils.ByteArray;
+#end
 import openfl.system.System;
 import openfl.geom.Rectangle;
 
@@ -310,14 +314,60 @@ class Paths
 		return (OpenFlAssets.exists(path, TEXT)) ? Assets.getText(path) : null;
 	}
 
-	inline static public function font(key:String)
+	private static function registerDiskFont(file:String):String
+	{
+		#if sys
+		if (file == null || file.length == 0)
+			return null;
+		var lower:String = haxe.io.Path.removeTrailingSlashes(file.replace('\\', '/')).toLowerCase();
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		if (_loadedDiskFonts.exists(lower))
+		{
+			var existing:String = _loadedDiskFonts.get(lower);
+			#if (sys && target.threaded) _cacheMutex.release(); #end
+			return (existing != null && existing.length > 0) ? existing : null;
+		}
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+
+		var resolvedName:String = null;
+		try
+		{
+			var bytes:haxe.io.Bytes = File.getBytes(file);
+			if (bytes != null && bytes.length > 0)
+			{
+				var fontObj:OpenFlFont = OpenFlFont.fromBytes(ByteArray.fromBytes(bytes));
+				if (fontObj != null && fontObj.fontName != null && fontObj.fontName.length > 0)
+				{
+					OpenFlFont.registerFont(fontObj);
+					resolvedName = fontObj.fontName;
+				}
+			}
+		}
+		catch (e:Dynamic) {}
+
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		_loadedDiskFonts.set(lower, (resolvedName != null) ? resolvedName : '');
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		return resolvedName;
+		#else
+		return null;
+		#end
+	}
+
+	static public function font(key:String):String
 	{
 		var folderKey:String = Language.getFileTranslation('fonts/$key');
-		#if MODS_ALLOWED
+		#if (MODS_ALLOWED && sys)
 		var file:String = modFolders(folderKey);
-		if(fastExists(file)) return file;
+		if(fastExists(file))
+		{
+			var registered:String = registerDiskFont(file);
+			if (registered != null)
+				return registered;
+		}
 		#end
-		return 'assets/$folderKey';
+		var assetFont:String = 'assets/$folderKey';
+		return OpenFlAssets.exists(assetFont, FONT) ? assetFont : 'assets/fonts/$key';
 	}
 
 	public static function fileExists(key:String, type:AssetType, ?ignoreMods:Bool = false, ?parentFolder:String = null)
@@ -610,6 +660,7 @@ class Paths
 	private static var _modDirsLower:Map<String, Array<String>> = new Map();
 	private static var _modDirChildSeen:Map<String, Map<String, Bool>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
+	private static var _loadedDiskFonts:Map<String, String> = new Map();
 
 	private static function addModChildLeafLocked(parentLower:String, leaf:String):Void
 	{
@@ -728,6 +779,7 @@ class Paths
 		_modDirsLower.clear();
 		_modDirChildSeen.clear();
 		_modTextCache.clear();
+		_loadedDiskFonts.clear();
 		_modRootActual = '';
 		_modRootLower = '';
 		_modRamReady = false;

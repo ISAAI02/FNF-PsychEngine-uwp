@@ -1891,7 +1891,14 @@ if (Test-Path $winrtSetupBat) {
 $sdlRwopsC = Join-Path $limeRoot "project\lib\sdl\src\file\SDL_rwops.c"
 if (Test-Path $sdlRwopsC) {
     $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
-    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V2")) {
+    if ($rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP") -and -not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V3")) {
+        if (Test-Path (Join-Path $limeRoot ".git")) {
+            & git -C $limeRoot checkout -- "project/lib/sdl/src/file/SDL_rwops.c"
+            Write-Host "[Reset] Restored clean SDL_rwops.c from git before applying V3 patch"
+            $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
+        }
+    }
+    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V3")) {
         $winrtRwHelper = @'
 #ifdef __WINRT__
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1906,7 +1913,7 @@ if (Test-Path $sdlRwopsC) {
 
 extern void* (*g_psych_uwp_broker_open_fn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
 
-/* PSYCH_UWP_RWOPS_FROMAPP_V2 */
+/* PSYCH_UWP_RWOPS_FROMAPP_V3 */
 static FILE *
 winrt_open_fromapp_fp(const char *file, const char *mode)
 {
@@ -1994,10 +2001,14 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
 
-    for (i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+    DWORD lastErr = ERROR_SUCCESS;
+    hFile = CreateFile2FromAppW(wpath, access, shareAttempts[0], disp, &ext);
+    lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    for (i = 1; i < 3 && hFile == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++i) {
         hFile = CreateFile2FromAppW(wpath, access, shareAttempts[i], disp, &ext);
+        lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
     }
-    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != NULL) {
+    if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != NULL) {
         hFile = (HANDLE)g_psych_uwp_broker_open_fn(wpath, (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
     }
     if (wpath != stackPath) {
@@ -2048,7 +2059,14 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
 $sdlSystemCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLSystem.cpp"
 if (Test-Path $sdlSystemCpp) {
     $sysLimeText = [System.IO.File]::ReadAllText($sdlSystemCpp)
-    if (-not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP")) {
+    if ($sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP") -and -not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V2")) {
+        if (Test-Path (Join-Path $limeRoot ".git")) {
+            & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLSystem.cpp"
+            Write-Host "[Reset] Restored clean SDLSystem.cpp from git before applying V2 patch"
+            $sysLimeText = [System.IO.File]::ReadAllText($sdlSystemCpp)
+        }
+    }
+    if (-not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V2")) {
         $sysLimeAnchor = '#include <system/System.h>'
         if (-not $sysLimeText.Contains($sysLimeAnchor)) {
             throw "Could not locate #include <system/System.h> in $sdlSystemCpp"
@@ -2069,7 +2087,7 @@ typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsig
 PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn = nullptr;
 }
 
-/* PSYCH_UWP_SDLSYSTEM_FROMAPP */
+/* PSYCH_UWP_SDLSYSTEM_FROMAPP_V2 */
 static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmode)
 {
     if (!wpath || !*wpath || !wmode || !*wmode) return NULL;
@@ -2116,11 +2134,13 @@ static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmod
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         FILE_SHARE_READ
     };
-    HANDLE hFile = INVALID_HANDLE_VALUE;
-    for (int i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+    HANDLE hFile = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[0], disp, &ext);
+    DWORD lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    for (int i = 1; i < 3 && hFile == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++i) {
         hFile = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[i], disp, &ext);
+        lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
     }
-    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != nullptr) {
+    if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != nullptr) {
         hFile = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
     }
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -2163,6 +2183,72 @@ static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmod
     }
 }
 
+# 8d. Patch Lime Font.cpp on WinRT:
+#     Read font files from lime::fopen() -> FILE_HANDLE* into memory and use FT_New_Memory_Face()
+#     instead of FT_New_Face() (which uses unpatched FreeType fopen() and fails on Xbox USB paths).
+$limeFontCpp = Join-Path $limeRoot "project\src\text\Font.cpp"
+if (Test-Path $limeFontCpp) {
+    $fontText = [System.IO.File]::ReadAllText($limeFontCpp)
+    if (-not $fontText.Contains("PSYCH_UWP_FONT_MEMORY_FACE")) {
+        $fontBlockPattern = '(?s)if\s*\(\s*file->isFile\s*\(\s*\)\s*\)\s*\{\s*error\s*=\s*FT_New_Face\s*\(\s*library,\s*resource->path,\s*faceIndex,\s*&face\s*\);\s*\}\s*else\s*\{\s*Bytes\s+data;\s*data\.ReadFile\s*\(\s*resource->path\s*\);\s*faceMemory\s*=\s*\(unsigned\s+char\*\)\s*malloc\s*\(\s*data\.length\s*\);\s*memcpy\s*\(\s*faceMemory,\s*data\.b,\s*data\.length\s*\);\s*lime::fclose\s*\(\s*file\s*\);\s*file\s*=\s*0;\s*error\s*=\s*FT_New_Memory_Face\s*\(\s*library,\s*faceMemory,\s*data\.length,\s*faceIndex,\s*&face\s*\);\s*\}'
+        if ($fontText -notmatch $fontBlockPattern) {
+            throw "Could not locate file->isFile() / FT_New_Face block in $limeFontCpp"
+        }
+        $fontBlockReplacement = @'
+/* PSYCH_UWP_FONT_MEMORY_FACE */
+					#ifdef HX_WINRT
+					lime::fseek (file, 0, SEEK_END);
+					long fontSize = lime::ftell (file);
+					lime::fseek (file, 0, SEEK_SET);
+					if (fontSize > 0) {
+						faceMemory = (unsigned char*)malloc ((size_t)fontSize);
+						if (faceMemory) {
+							size_t readLen = lime::fread (faceMemory, 1, (size_t)fontSize, file);
+							lime::fclose (file);
+							file = 0;
+							if (readLen == (size_t)fontSize) {
+								error = FT_New_Memory_Face (library, faceMemory, (FT_Long)readLen, faceIndex, &face);
+							} else {
+								free (faceMemory);
+								faceMemory = NULL;
+								error = 1;
+							}
+						} else {
+							lime::fclose (file);
+							file = 0;
+							error = 1;
+						}
+					} else {
+						lime::fclose (file);
+						file = 0;
+						error = 1;
+					}
+					#else
+					if (file->isFile ()) {
+
+						error = FT_New_Face (library, resource->path, faceIndex, &face);
+
+					} else {
+
+						Bytes data;
+						data.ReadFile (resource->path);
+						faceMemory = (unsigned char*)malloc (data.length);
+						memcpy (faceMemory, data.b, data.length);
+
+						lime::fclose (file);
+						file = 0;
+
+						error = FT_New_Memory_Face (library, faceMemory, data.length, faceIndex, &face);
+
+					}
+					#endif
+'@
+        $fontText = [regex]::Replace($fontText, $fontBlockPattern, $fontBlockReplacement.Trim(), 1)
+        [System.IO.File]::WriteAllText($limeFontCpp, $fontText, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[Patched] $limeFontCpp -> enabled FT_New_Memory_Face from lime::fopen on WinRT"
+    }
+}
+
 # 9. Build pure ANSI C Lua 5.1.5 static library (lua51-uwp64.lib) + bit/jit compat for linc_luajit on winrt
 #    (Xbox UWP forbids LuaJIT's dynamic RWX codegen pages, while standard ANSI C Lua 5.1 runs 100% natively!)
 $lincLuaRoot = $null
@@ -2179,7 +2265,7 @@ if ($lincLuaRoot -and (Test-Path $lincLuaRoot)) {
     $uwpLuaLib = Join-Path $uwpLuaLibDir "lua51-uwp64.lib"
 
     $existingCompatC = Join-Path $uwpLuaDir "lua-5.1.5\src\luajit_uwp_compat.c"
-    $needsLuaBuild = (-not (Test-Path $uwpLuaLib)) -or (-not (Test-Path $existingCompatC)) -or (-not ([System.IO.File]::ReadAllText($existingCompatC)).Contains("lua_uwp_fopen_v2"))
+    $needsLuaBuild = (-not (Test-Path $uwpLuaLib)) -or (-not (Test-Path $existingCompatC)) -or (-not ([System.IO.File]::ReadAllText($existingCompatC)).Contains("lua_uwp_fopen_v3"))
     if ($needsLuaBuild) {
         if (Test-Path (Join-Path $uwpLuaDir "lua-5.1.5")) {
             Remove-Item -Recurse -Force (Join-Path $uwpLuaDir "lua-5.1.5")
@@ -2287,7 +2373,7 @@ LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1, const char *msg, 
 #include "lauxlib.h"
 #include "lualib.h"
 
-/* lua_uwp_fopen_v2 */
+/* lua_uwp_fopen_v3 */
 extern void* (*g_psych_uwp_broker_open_fn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
 
 FILE *lua_uwp_fopen(const char *filename, const char *mode) {
@@ -2355,10 +2441,14 @@ FILE *lua_uwp_fopen(const char *filename, const char *mode) {
     ext.dwSize = sizeof(ext);
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
-    for (i = 0; i < 3 && hFile == INVALID_HANDLE_VALUE; ++i) {
+    DWORD lastErr = ERROR_SUCCESS;
+    hFile = CreateFile2FromAppW(wpath, access, shareAttempts[0], disp, &ext);
+    lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    for (i = 1; i < 3 && hFile == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++i) {
         hFile = CreateFile2FromAppW(wpath, access, shareAttempts[i], disp, &ext);
+        lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
     }
-    if (hFile == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn != NULL) {
+    if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != NULL) {
         hFile = (HANDLE)g_psych_uwp_broker_open_fn(wpath, (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
     }
     if (wpath != stackPath) free(wpath);

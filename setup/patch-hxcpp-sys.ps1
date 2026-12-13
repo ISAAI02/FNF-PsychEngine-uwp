@@ -579,14 +579,14 @@ void  _hx_std_sys_rename( String path, String newname )
 #      (_wfopen first, falling back to CreateFile2FromAppW + broker handle fallback + 64KB buffer)
 # ============================================================================
 $fileText = [System.IO.File]::ReadAllText($fileCpp)
-if ($fileText.Contains("PSYCH_UWP_FROMAPP_FILE") -and -not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V3")) {
+if ($fileText.Contains("PSYCH_UWP_FROMAPP_FILE") -and -not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V4")) {
     if (Test-Path (Join-Path $hxcppRoot ".git")) {
         & git -C $hxcppRoot checkout -- "src/hx/libs/std/File.cpp"
-        Write-Host "[Reset] Restored clean File.cpp from git before applying V3 patch"
+        Write-Host "[Reset] Restored clean File.cpp from git before applying V4 patch"
         $fileText = [System.IO.File]::ReadAllText($fileCpp)
     }
 }
-if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V3")) {
+if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V4")) {
     $fileHelper = @'
 #ifdef NEKO_WINDOWS
 #   include <windows.h>
@@ -651,12 +651,14 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
       FILE_SHARE_READ | FILE_SHARE_WRITE,
       FILE_SHARE_READ
    };
-   HANDLE h = INVALID_HANDLE_VALUE;
-   for (int i = 0; i < 3 && h == INVALID_HANDLE_VALUE; ++i)
+   HANDLE h = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[0], disp, &ext);
+   DWORD lastErr = (h == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+   for (int i = 1; i < 3 && h == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++i)
    {
       h = CreateFile2FromAppW(norm.c_str(), access, shareAttempts[i], disp, &ext);
+      lastErr = (h == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
    }
-   if (h == INVALID_HANDLE_VALUE && g_psych_uwp_broker_open_fn)
+   if (h == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn)
    {
       h = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
    }
@@ -685,7 +687,7 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
 #      define HX_WFOPEN_CALL(p, m) _wfopen((p), (m))
 #   endif
 #endif
-// PSYCH_UWP_FROMAPP_FILE_V3
+// PSYCH_UWP_FROMAPP_FILE_V4
 '@
     $winAnchorPattern = '#ifdef\s+NEKO_WINDOWS\s*#\s*include\s*<windows\.h>\s*#endif'
     if ($fileText -notmatch $winAnchorPattern) {
