@@ -31,13 +31,20 @@ static CONDITION_VARIABLE g_cv;
 static std::atomic<bool> g_workerStarted(false);
 
 static uint64_t g_cmdSeq = 0;
-static double g_leftMotor = 0.0;
-static double g_rightMotor = 0.0;
-static double g_leftTrigger = 0.0;
-static double g_rightTrigger = 0.0;
-static DWORD g_totalMs = 0;
-static DWORD g_onMs = 0;
-static DWORD g_offMs = 0;
+
+struct HapticChannel {
+	bool active = false;
+	double m1 = 0.0;
+	double m2 = 0.0;
+	ULONGLONG endTick = 0;
+	ULONGLONG nextToggleTick = 0;
+	DWORD onMs = 0;
+	DWORD offMs = 0;
+	bool phaseOn = false;
+};
+
+static HapticChannel g_trigChan;
+static HapticChannel g_gripChan;
 
 static inline double Clamp01(double v)
 {
@@ -78,90 +85,92 @@ static void ApplyToAllGamepads(double leftM, double rightM, double leftT, double
 	} catch (...) {}
 }
 
+static void EvaluateChannel(HapticChannel& ch, ULONGLONG now, double& out1, double& out2, ULONGLONG& outNextWake)
+{
+	if (!ch.active) {
+		out1 = 0.0;
+		out2 = 0.0;
+		return;
+	}
+	if (now >= ch.endTick) {
+		ch.active = false;
+		ch.m1 = 0.0;
+		ch.m2 = 0.0;
+		out1 = 0.0;
+		out2 = 0.0;
+		return;
+	}
+
+	if (ch.offMs > 0) {
+		while (now >= ch.nextToggleTick) {
+			ch.phaseOn = !ch.phaseOn;
+			ch.nextToggleTick += (ULONGLONG)(ch.phaseOn ? ch.onMs : ch.offMs);
+		}
+		if (ch.phaseOn) {
+			out1 = ch.m1;
+			out2 = ch.m2;
+		} else {
+			out1 = 0.0;
+			out2 = 0.0;
+		}
+		ULONGLONG stepWake = (ch.nextToggleTick < ch.endTick) ? ch.nextToggleTick : ch.endTick;
+		if (stepWake < outNextWake) outNextWake = stepWake;
+	} else {
+		out1 = ch.m1;
+		out2 = ch.m2;
+		if (ch.endTick < outNextWake) outNextWake = ch.endTick;
+	}
+}
+
 static void HapticWorkerLoop()
 {
 	RoInitialize(RO_INIT_MULTITHREADED);
-	uint64_t seenSeq = 0;
-	bool motorsActive = false;
+	double curLM = 0.0, curRM = 0.0, curLT = 0.0, curRT = 0.0;
 
 	while (true) {
+		double wantLM = 0.0, wantRM = 0.0, wantLT = 0.0, wantRT = 0.0;
+		DWORD waitMs = INFINITE;
+		uint64_t evalSeq = 0;
+
 		EnterCriticalSection(&g_cs);
-		while (g_cmdSeq == seenSeq) {
-			SleepConditionVariableCS(&g_cv, &g_cs, INFINITE);
+		for (;;) {
+			evalSeq = g_cmdSeq;
+			const ULONGLONG now = GetTickCount64();
+			ULONGLONG nextWake = 0xFFFFFFFFFFFFFFFFULL;
+			EvaluateChannel(g_gripChan, now, wantLM, wantRM, nextWake);
+			EvaluateChannel(g_trigChan, now, wantLT, wantRT, nextWake);
+
+			if (fabs(wantLM - curLM) > 0.0005 || fabs(wantRM - curRM) > 0.0005 ||
+			    fabs(wantLT - curLT) > 0.0005 || fabs(wantRT - curRT) > 0.0005) {
+				if (g_gripChan.active || g_trigChan.active) {
+					waitMs = (nextWake > now && nextWake != 0xFFFFFFFFFFFFFFFFULL) ? (DWORD)(nextWake - now) : 0;
+				} else {
+					waitMs = INFINITE;
+				}
+				break;
+			}
+
+			if (!g_gripChan.active && !g_trigChan.active) {
+				SleepConditionVariableCS(&g_cv, &g_cs, INFINITE);
+			} else {
+				DWORD sleepMs = (nextWake > now && nextWake != 0xFFFFFFFFFFFFFFFFULL) ? (DWORD)(nextWake - now) : 1;
+				SleepConditionVariableCS(&g_cv, &g_cs, sleepMs);
+			}
 		}
-		seenSeq = g_cmdSeq;
-		const double lm = g_leftMotor;
-		const double rm = g_rightMotor;
-		const double lt = g_leftTrigger;
-		const double rt = g_rightTrigger;
-		const DWORD totalMs = g_totalMs;
-		const DWORD onMs = g_onMs;
-		const DWORD offMs = g_offMs;
 		LeaveCriticalSection(&g_cs);
 
-		if (totalMs == 0 || (lm <= 0.001 && rm <= 0.001 && lt <= 0.001 && rt <= 0.001)) {
-			if (motorsActive) {
-				ApplyToAllGamepads(0.0, 0.0, 0.0, 0.0);
-				motorsActive = false;
-			}
-			continue;
-		}
+		ApplyToAllGamepads(wantLM, wantRM, wantLT, wantRT);
+		curLM = wantLM;
+		curRM = wantRM;
+		curLT = wantLT;
+		curRT = wantRT;
 
-		const ULONGLONG startTick = GetTickCount64();
-		const ULONGLONG endTick = startTick + (ULONGLONG)totalMs;
-
-		if (offMs == 0 || onMs >= totalMs) {
-			ApplyToAllGamepads(lm, rm, lt, rt);
-			motorsActive = true;
-
+		if (waitMs != INFINITE && waitMs > 0) {
 			EnterCriticalSection(&g_cs);
-			while (g_cmdSeq == seenSeq) {
-				const ULONGLONG now = GetTickCount64();
-				if (now >= endTick) break;
-				SleepConditionVariableCS(&g_cv, &g_cs, (DWORD)(endTick - now));
+			if (g_cmdSeq == evalSeq && (g_gripChan.active || g_trigChan.active)) {
+				SleepConditionVariableCS(&g_cv, &g_cs, waitMs);
 			}
-			const bool interrupted = (g_cmdSeq != seenSeq);
 			LeaveCriticalSection(&g_cs);
-
-			if (!interrupted) {
-				ApplyToAllGamepads(0.0, 0.0, 0.0, 0.0);
-				motorsActive = false;
-			}
-		} else {
-			bool phaseOn = true;
-			bool interrupted = false;
-			while (!interrupted) {
-				const ULONGLONG now = GetTickCount64();
-				if (now >= endTick) break;
-
-				if (phaseOn) {
-					ApplyToAllGamepads(lm, rm, lt, rt);
-					motorsActive = true;
-				} else {
-					ApplyToAllGamepads(0.0, 0.0, 0.0, 0.0);
-					motorsActive = false;
-				}
-
-				const DWORD stepBudget = phaseOn ? onMs : offMs;
-				const ULONGLONG remTotal = endTick - now;
-				const DWORD stepWait = (remTotal < (ULONGLONG)stepBudget) ? (DWORD)remTotal : stepBudget;
-				const ULONGLONG stepEnd = now + (ULONGLONG)stepWait;
-
-				EnterCriticalSection(&g_cs);
-				while (g_cmdSeq == seenSeq) {
-					const ULONGLONG cur = GetTickCount64();
-					if (cur >= stepEnd) break;
-					SleepConditionVariableCS(&g_cv, &g_cs, (DWORD)(stepEnd - cur));
-				}
-				interrupted = (g_cmdSeq != seenSeq);
-				LeaveCriticalSection(&g_cs);
-				phaseOn = !phaseOn;
-			}
-
-			if (!interrupted && motorsActive) {
-				ApplyToAllGamepads(0.0, 0.0, 0.0, 0.0);
-				motorsActive = false;
-			}
 		}
 	}
 }
@@ -180,26 +189,14 @@ static void EnsureInitialized()
 	}
 }
 
-static void TriggerVibration(double periodSec, double durationSec, double amplitude, double sharpness)
+static void ConfigureChannelLocked(HapticChannel& ch, double periodSec, double durationSec, double m1, double m2, DWORD minShortMs, DWORD minMedMs)
 {
-	EnsureInitialized();
-
-	double amp = Clamp01(amplitude);
-	double sharp = Clamp01(sharpness);
-	if (amp <= 0.001 || durationSec <= 0.0) {
-		return;
-	}
-
 	double rawMs = durationSec * 1000.0;
 	DWORD totalMs = 0;
 	if (rawMs < 14.0) {
-		// Short mobile LRA pulses (8-10ms note/menu ticks) need ~28ms for Xbox physical motors to spin up cleanly
-		totalMs = 28;
-		if (rawMs < 9.0) {
-			amp *= 0.85;
-		}
-	} else if (rawMs < 32.0) {
-		totalMs = 32;
+		totalMs = minShortMs;
+	} else if (rawMs < (double)minMedMs) {
+		totalMs = minMedMs;
 	} else if (rawMs > 10000.0) {
 		totalMs = 10000;
 	} else {
@@ -218,22 +215,52 @@ static void TriggerVibration(double periodSec, double durationSec, double amplit
 		}
 	}
 
-	// Map (amplitude, sharpness) across Xbox Series X|S 4-motor haptic layout:
-	// - LeftMotor (heavy low-freq grip weight): stronger on low sharpness (misses, explosions, Game Over)
-	// - RightMotor (crisp high-freq grip weight): crisp tactile pulse on note hits and confirms
-	// - LeftTrigger / RightTrigger (fast impulse trigger micro-motors): responsive finger feedback on sharp hits
-	const double leftMotor  = Clamp01(amp * (1.0 - 0.62 * sharp));
-	const double rightMotor = Clamp01(amp * (0.48 + 0.52 * sharp));
-	const double trigMotor  = Clamp01(amp * (0.12 + 0.26 * sharp));
+	const ULONGLONG now = GetTickCount64();
+	ch.active = true;
+	ch.m1 = Clamp01(m1);
+	ch.m2 = Clamp01(m2);
+	ch.endTick = now + (ULONGLONG)totalMs;
+	ch.onMs = onMs;
+	ch.offMs = offMs;
+	ch.phaseOn = true;
+	ch.nextToggleTick = (offMs > 0) ? (now + (ULONGLONG)onMs) : ch.endTick;
+}
+
+static void TriggerTriggerVibration(double periodSec, double durationSec, double amplitude, double sharpness)
+{
+	EnsureInitialized();
+
+	double amp = Clamp01(amplitude);
+	double sharp = Clamp01(sharpness);
+	if (amp <= 0.001 || durationSec <= 0.0) {
+		return;
+	}
+	if ((durationSec * 1000.0) < 9.0) {
+		amp *= 0.85;
+	}
+	const double trigAmp = Clamp01(amp * (0.75 + 0.25 * sharp));
 
 	EnterCriticalSection(&g_cs);
-	g_leftMotor = leftMotor;
-	g_rightMotor = rightMotor;
-	g_leftTrigger = trigMotor;
-	g_rightTrigger = trigMotor;
-	g_totalMs = totalMs;
-	g_onMs = onMs;
-	g_offMs = offMs;
+	ConfigureChannelLocked(g_trigChan, periodSec, durationSec, trigAmp, trigAmp, 22, 28);
+	g_cmdSeq++;
+	LeaveCriticalSection(&g_cs);
+	WakeConditionVariable(&g_cv);
+}
+
+static void TriggerGripVibration(double periodSec, double durationSec, double amplitude, double sharpness)
+{
+	EnsureInitialized();
+
+	double amp = Clamp01(amplitude);
+	double sharp = Clamp01(sharpness);
+	if (amp <= 0.001 || durationSec <= 0.0) {
+		return;
+	}
+	const double leftMotor = Clamp01(amp);
+	const double rightMotor = Clamp01(amp * (0.75 + 0.25 * sharp));
+
+	EnterCriticalSection(&g_cs);
+	ConfigureChannelLocked(g_gripChan, periodSec, durationSec, leftMotor, rightMotor, 28, 32);
 	g_cmdSeq++;
 	LeaveCriticalSection(&g_cs);
 	WakeConditionVariable(&g_cv);
@@ -243,13 +270,12 @@ static void StopVibration(bool syncImmediate)
 {
 	if (g_workerStarted.load()) {
 		EnterCriticalSection(&g_cs);
-		g_leftMotor = 0.0;
-		g_rightMotor = 0.0;
-		g_leftTrigger = 0.0;
-		g_rightTrigger = 0.0;
-		g_totalMs = 0;
-		g_onMs = 0;
-		g_offMs = 0;
+		g_trigChan.active = false;
+		g_trigChan.m1 = 0.0;
+		g_trigChan.m2 = 0.0;
+		g_gripChan.active = false;
+		g_gripChan.m1 = 0.0;
+		g_gripChan.m2 = 0.0;
 		g_cmdSeq++;
 		LeaveCriticalSection(&g_cs);
 		WakeConditionVariable(&g_cv);
@@ -298,9 +324,14 @@ class HapticUtil
 	static function winrtInitHaptics():Void {}
 
 	@:functionCode('
-		psych_uwp_haptics::TriggerVibration(period, duration, amplitude, sharpness);
+		psych_uwp_haptics::TriggerTriggerVibration(period, duration, amplitude, sharpness);
 	')
-	static function winrtTriggerVibration(period:Float, duration:Float, amplitude:Float, sharpness:Float):Void {}
+	static function winrtTriggerTriggers(period:Float, duration:Float, amplitude:Float, sharpness:Float):Void {}
+
+	@:functionCode('
+		psych_uwp_haptics::TriggerGripVibration(period, duration, amplitude, sharpness);
+	')
+	static function winrtTriggerGrips(period:Float, duration:Float, amplitude:Float, sharpness:Float):Void {}
 
 	@:functionCode('
 		psych_uwp_haptics::StopVibration(syncImmediate);
@@ -376,7 +407,7 @@ class HapticUtil
 		var sharpValue:Float = FlxMath.bound(sharpness, 0.0, 1.0);
 
 		#if winrt
-		winrtTriggerVibration(period, duration, amplitudeValue, sharpValue);
+		winrtTriggerTriggers(period, duration, amplitudeValue, sharpValue);
 		#elseif FEATURE_HAPTICS
 		try
 		{
@@ -477,9 +508,38 @@ class HapticUtil
 		vibrate(0.0, 0.025, 0.5, 0.85, false);
 	}
 
+	/**
+	 * Triggers a vibration on the bottom grip motors (LeftMotor / RightMotor) on Xbox UWP,
+	 * running independently of the LT/RT trigger haptics channel.
+	 */
+	public static function vibrateGrip(period:Float = 0.0, duration:Float = 0.1, amplitude:Float = 0.85, sharpness:Float = 0.5, ignoreModeFilter:Bool = true, forceMinIntensity:Bool = false):Void
+	{
+		#if winrt
+		if (!ignoreModeFilter && !hapticsAvailable)
+			return;
+
+		if (!_initialized)
+			init();
+
+		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 1.0;
+		if (forceMinIntensity && rawIntensity <= 0.0)
+			rawIntensity = 1.0;
+
+		var intensity:Float = FlxMath.bound(rawIntensity, 0.0, 1.0);
+		var amplitudeValue:Float = FlxMath.bound(amplitude * intensity, 0.0, MAX_VIBRATION_AMPLITUDE);
+		if (amplitudeValue <= 0.0 || duration <= 0.0)
+			return;
+
+		var sharpValue:Float = FlxMath.bound(sharpness, 0.0, 1.0);
+		winrtTriggerGrips(period, duration, amplitudeValue, sharpValue);
+		#elseif FEATURE_HAPTICS
+		vibrate(period, duration, amplitude, sharpness, true, ignoreModeFilter);
+		#end
+	}
+
 	public static inline function vibrateGameOver(forceWhenEnabled:Bool = false):Void
 	{
-		vibrate(DEFAULT_VIBRATION_PERIOD, DEFAULT_VIBRATION_DURATION, 0.85, DEFAULT_VIBRATION_SHARPNESS, false, forceWhenEnabled);
+		vibrateGrip(DEFAULT_VIBRATION_PERIOD, DEFAULT_VIBRATION_DURATION, 0.85, 0.35, forceWhenEnabled, forceWhenEnabled);
 	}
 
 	/**
@@ -513,7 +573,10 @@ class HapticUtil
 
 		var amp:Float = (amplitude != null) ? FlxMath.bound(amplitude, 0.0, 1.0) : 0.85;
 
-		#if (FEATURE_HAPTICS || winrt)
+		#if winrt
+		vibrateGrip(perMs / 1000.0, durMs / 1000.0, amp, 0.5, true, false);
+		return;
+		#elseif FEATURE_HAPTICS
 		if (hapticsAvailable)
 		{
 			vibrate(perMs / 1000.0, durMs / 1000.0, amp, 0.8, true);

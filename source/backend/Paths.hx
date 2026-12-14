@@ -975,6 +975,89 @@ class Paths
 		#end
 	}
 
+	public static function noteModPathChanged(path:String, existsNow:Bool, isDir:Bool):Void
+	{
+		#if (sys && winrt && MODS_ALLOWED)
+		if (path == null || path.length == 0 || !_modRamReady)
+			return;
+		var norm:String = haxe.io.Path.removeTrailingSlashes(path.replace('\\', '/'));
+		var lower:String = norm.toLowerCase();
+		if (lower != _modRootLower && !lower.startsWith(_modRootLower + '/'))
+			return;
+
+		#if target.threaded _cacheMutex.acquire(); #end
+		if (existsNow)
+		{
+			if (isDir)
+			{
+				_modKnownDirsLower.set(lower, true);
+				if (!_modDirsLower.exists(lower))
+					_modDirsLower.set(lower, []);
+			}
+			else
+			{
+				_modFilesLower.set(lower, true);
+			}
+			var slashIdx:Int = norm.lastIndexOf('/');
+			if (slashIdx > 0)
+			{
+				var parentLower:String = norm.substr(0, slashIdx).toLowerCase();
+				var leaf:String = norm.substr(slashIdx + 1);
+				if (leaf.length > 0 && (parentLower == _modRootLower || parentLower.startsWith(_modRootLower + '/')))
+					addModChildLeafLocked(parentLower, leaf);
+			}
+		}
+		else
+		{
+			_modFilesLower.remove(lower);
+			_modKnownDirsLower.remove(lower);
+			_indexedModDirsLower.remove(lower);
+			_modDirsLower.remove(lower);
+			_modDirChildSeen.remove(lower);
+			_modTextCache.remove(lower);
+			var slashIdx:Int = norm.lastIndexOf('/');
+			if (slashIdx > 0)
+			{
+				var parentLower:String = norm.substr(0, slashIdx).toLowerCase();
+				var leafLower:String = norm.substr(slashIdx + 1).toLowerCase();
+				var arr:Array<String> = _modDirsLower.get(parentLower);
+				if (arr != null)
+				{
+					for (i in 0...arr.length)
+					{
+						if (arr[i].toLowerCase() == leafLower)
+						{
+							arr.splice(i, 1);
+							break;
+						}
+					}
+				}
+				var seen:Map<String, Bool> = _modDirChildSeen.get(parentLower);
+				if (seen != null)
+					seen.remove(leafLower);
+			}
+		}
+		#if target.threaded _cacheMutex.release(); #end
+		#end
+	}
+
+	public static function preindexActiveModVideos():Void
+	{
+		#if (winrt && MODS_ALLOWED)
+		if (!_modRamReady)
+			return;
+		try
+		{
+			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
+				readDirectory(mods(Mods.currentModDirectory + '/videos'));
+			for (mod in Mods.getGlobalMods())
+				readDirectory(mods(mod + '/videos'));
+			readDirectory(mods('videos'));
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
 	public static function fastIsDirectory(path:String):Bool
 	{
 		if (path == null || path.length == 0)

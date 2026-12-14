@@ -151,7 +151,7 @@ class HScript extends Iris
 		set('Type', Type);
 		#if sys
 		set('File', File);
-		set('FileSystem', FileSystem);
+		set('FileSystem', CustomFileSystem);
 		#end
 		set('FlxG', flixel.FlxG);
 		set('FlxMath', flixel.math.FlxMath);
@@ -339,7 +339,13 @@ class HScript extends Iris
 				if(libPackage.length > 0)
 					str = libPackage + '.';
 
-				set(libName, Type.resolveClass(str + libName));
+				var resolved:Dynamic = Type.resolveClass(str + libName);
+				#if sys
+				var fsClass:Dynamic = sys.FileSystem;
+				if (resolved == fsClass)
+					resolved = CustomFileSystem;
+				#end
+				set(libName, resolved);
 			}
 			catch (e:IrisError) {
 				Iris.error(Printer.errorToString(e, false), this.interp.posInfos());
@@ -494,7 +500,14 @@ class HScript extends Iris
 
 			try {
 				if (c != null)
+				{
+					#if sys
+					var fsClass:Dynamic = sys.FileSystem;
+					if (c == fsClass)
+						c = CustomFileSystem;
+					#end
 					funk.hscript.set(libName, c);
+				}
 			}
 			catch (e:IrisError) {
 				Iris.error(Printer.errorToString(e, false), pos);
@@ -612,6 +625,49 @@ class CustomFlxColor {
 		return cast FlxColor.fromString(str);
 }
 
+#if sys
+class CustomFileSystem {
+	public static function exists(path:String):Bool
+		return Paths.fastExists(path);
+
+	public static function isDirectory(path:String):Bool
+		return Paths.fastIsDirectory(path);
+
+	public static function readDirectory(path:String):Array<String>
+		return Paths.readDirectory(path);
+
+	public static function stat(path:String):sys.FileStat
+		return sys.FileSystem.stat(path);
+
+	public static function fullPath(relPath:String):String
+		return sys.FileSystem.fullPath(relPath);
+
+	public static function absolutePath(relPath:String):String
+		return sys.FileSystem.absolutePath(relPath);
+
+	public static function createDirectory(path:String):Void {
+		sys.FileSystem.createDirectory(path);
+		Paths.noteModPathChanged(path, true, true);
+	}
+
+	public static function deleteFile(path:String):Void {
+		sys.FileSystem.deleteFile(path);
+		Paths.noteModPathChanged(path, false, false);
+	}
+
+	public static function deleteDirectory(path:String):Void {
+		sys.FileSystem.deleteDirectory(path);
+		Paths.noteModPathChanged(path, false, true);
+	}
+
+	public static function rename(path:String, newPath:String):Void {
+		sys.FileSystem.rename(path, newPath);
+		Paths.noteModPathChanged(path, false, false);
+		Paths.noteModPathChanged(newPath, true, false);
+	}
+}
+#end
+
 class CustomInterp extends crowplexus.hscript.Interp
 {
 	public var parentInstance(default, set):Dynamic = [];
@@ -633,7 +689,20 @@ class CustomInterp extends crowplexus.hscript.Interp
 		super();
 	}
 
+	inline function unwrapSystemAlias(v:Dynamic):Dynamic {
+		#if sys
+		var fsClass:Dynamic = sys.FileSystem;
+		if (v == fsClass) return CustomFileSystem;
+		#end
+		return v;
+	}
+
+	override function get(o:Dynamic, f:String):Dynamic {
+		return unwrapSystemAlias(super.get(unwrapSystemAlias(o), f));
+	}
+
 	override function fcall(o:Dynamic, funcToRun:String, args:Array<Dynamic>):Dynamic {
+		o = unwrapSystemAlias(o);
 		for (_using in usings) {
 			var v = _using.call(o, funcToRun, args);
 			if (v != null)
@@ -653,22 +722,22 @@ class CustomInterp extends crowplexus.hscript.Interp
 	override function resolve(id: String): Dynamic {
 		if (locals.exists(id)) {
 			var l = locals.get(id);
-			return l.r;
+			return unwrapSystemAlias(l.r);
 		}
 
 		if (variables.exists(id)) {
 			var v = variables.get(id);
-			return v;
+			return unwrapSystemAlias(v);
 		}
 
 		if (imports.exists(id)) {
 			var v = imports.get(id);
-			return v;
+			return unwrapSystemAlias(v);
 		}
 
 		if(parentInstance != null && _instanceFields.contains(id)) {
 			var v = Reflect.getProperty(parentInstance, id);
-			return v;
+			return unwrapSystemAlias(v);
 		}
 
 		error(EUnknownVariable(id));
