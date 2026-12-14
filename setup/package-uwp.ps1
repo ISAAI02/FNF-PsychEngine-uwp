@@ -3,7 +3,8 @@ param(
     [string]$OutDir = "export\uwp-xbox",
     [string]$PfxPath = "certs\PsychEngineUWP_Key.pfx",
     [string]$PfxPassword = "psychengine",
-    [string]$PackageVersion = "1.0.4.0"
+    [string]$PackageVersion = "1.0.4.0",
+    [string]$ManifestVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,7 +41,25 @@ Copy-Item -Force $angleGles (Join-Path $binFull "libGLESv2.dll")
 Write-Host "Staged UWP x64 ANGLE DLLs (libEGL.dll, libGLESv2.dll)"
 
 # 2. Ensure AppxManifest.xml and Xbox tile assets are present in binFull
-Copy-Item -Force (Join-Path $repoRoot "templates\winrt\appx\AppxManifest.xml") (Join-Path $binFull "AppxManifest.xml")
+$stagedManifest = Join-Path $binFull "AppxManifest.xml"
+Copy-Item -Force (Join-Path $repoRoot "templates\winrt\appx\AppxManifest.xml") $stagedManifest
+if (-not [string]::IsNullOrWhiteSpace($ManifestVersion)) {
+    if ($ManifestVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        throw "Invalid ManifestVersion '$ManifestVersion'. Expected Major.Minor.Build.Revision"
+    }
+    $manifestText = [System.IO.File]::ReadAllText($stagedManifest)
+    $updatedManifestText = [regex]::Replace(
+        $manifestText,
+        '(<Identity\b[^>]*\bVersion=")\d+\.\d+\.\d+\.\d+(")',
+        "`${1}$ManifestVersion`${2}",
+        1
+    )
+    if ($updatedManifestText -eq $manifestText) {
+        throw "Could not update <Identity Version=...> in staged AppxManifest.xml"
+    }
+    [System.IO.File]::WriteAllText($stagedManifest, $updatedManifestText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Patched staged AppxManifest.xml Identity Version -> $ManifestVersion"
+}
 $assetsPkgDest = Join-Path $binFull "assetspkg"
 New-Item -ItemType Directory -Force -Path $assetsPkgDest | Out-Null
 Copy-Item -Force (Join-Path $repoRoot "templates\winrt\assetspkg\*.png") $assetsPkgDest

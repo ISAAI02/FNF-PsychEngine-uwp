@@ -1376,15 +1376,15 @@ if (Test-Path $oalBindingsCpp) {
 # 6d. Patch SDL_winrtapp_direct3d.cpp & SDL_winrtvideo.cpp:
 #     - Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
 #       navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
-#     - Switch Xbox Series X|S HDMI output to 120Hz (preserving active HDR10/Dolby/SDR mode first,
-#       falling back to HdmiDisplayHdrOption::None if needed) and expose WINRT_Request120HzAsync().
+#     - Switch Xbox Series X|S HDMI output to clean SDR 120Hz (HdmiDisplayHdrOption::None first,
+#       falling back to 1-arg RequestSetCurrentDisplayModeAsync only if needed) and expose WINRT_Request120HzAsync().
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
-    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V3")) {
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V4")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
-            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V3 patch"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V4 patch"
             $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
         }
     }
@@ -1421,7 +1421,7 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V3")) {
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V4")) {
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);"
@@ -1439,8 +1439,8 @@ if (Test-Path $sdlWinrtAppCpp) {
             "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);"
         )
 
-        $hdmi120V3Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V3 */
+        $hdmi120V4Run = @'
+/* PSYCH_UWP_HDMI_120HZ_V4 */
 extern "C" {
 volatile int WINRT_ActiveRefreshRateHz = 60;
 }
@@ -1458,13 +1458,20 @@ static void WINRT_UpdateSDLDisplayRefreshRate(int hz)
     }
 }
 
+static bool WINRT_IsCleanSdr120Mode(Windows::Graphics::Display::Core::HdmiDisplayMode^ cur)
+{
+    return (cur != nullptr &&
+            cur->RefreshRate >= 118.0 &&
+            cur->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020);
+}
+
 static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(int attempt)
 {
     try {
         auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
         if (hdmi == nullptr) return nullptr;
         auto cur = hdmi->GetCurrentDisplayMode();
-        if (cur != nullptr && cur->RefreshRate >= 118.0) {
+        if (WINRT_IsCleanSdr120Mode(cur)) {
             WINRT_UpdateSDLDisplayRefreshRate(120);
             return nullptr;
         }
@@ -1484,6 +1491,9 @@ static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(i
             if (m->RefreshRate < 118.0 || m->RefreshRate > 121.0) continue;
 
             int score = 0;
+            if (m->IsSdrLuminanceSupported) {
+                score += 50000;
+            }
             if (cur != nullptr &&
                 m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
                 m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
@@ -1494,9 +1504,14 @@ static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(i
                 score += (int)m->ResolutionHeightInRawPixels;
             }
             if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) score += 2000;
-            if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) score += 2000;
-            if (m->IsSdrLuminanceSupported) score += 1000;
-            if (m->IsSmpte2084Supported) score += 500;
+            if (m->BitsPerPixel == 24) {
+                score += 1500;
+            } else if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) {
+                score += 500;
+            }
+            if (m->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020) {
+                score += 1000;
+            }
             if (m->RefreshRate >= 119.95) score += 10;
 
             if (score > score1) {
@@ -1510,16 +1525,21 @@ static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(i
             }
         }
 
-        auto chosen = (attempt >= 2 && best2 != nullptr) ? best2 : best1;
-        if (chosen != nullptr) {
-            if (attempt == 1) {
-                return hdmi->RequestSetCurrentDisplayModeAsync(
-                    chosen,
-                    Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
-                );
-            }
-            return hdmi->RequestSetCurrentDisplayModeAsync(chosen);
+        if (best1 == nullptr) return nullptr;
+        if (attempt == 0) {
+            return hdmi->RequestSetCurrentDisplayModeAsync(
+                best1,
+                Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
+            );
         }
+        if (attempt == 1) {
+            auto chosen = (best2 != nullptr) ? best2 : best1;
+            return hdmi->RequestSetCurrentDisplayModeAsync(
+                chosen,
+                Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
+            );
+        }
+        return hdmi->RequestSetCurrentDisplayModeAsync(best1);
     } catch (...) {}
     return nullptr;
 }
@@ -1536,7 +1556,7 @@ static void WINRT_WaitAndVerify120HzBeforeMain()
             auto hdmiChk = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
             if (hdmiChk != nullptr) {
                 auto curChk = hdmiChk->GetCurrentDisplayMode();
-                if (curChk != nullptr && curChk->RefreshRate >= 118.0) {
+                if (WINRT_IsCleanSdr120Mode(curChk)) {
                     WINRT_UpdateSDLDisplayRefreshRate(120);
                     return;
                 }
@@ -1589,8 +1609,24 @@ extern "C" void WINRT_Request120HzAsync()
                             if (op2 != nullptr) {
                                 op2->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
                                     [](Windows::Foundation::IAsyncOperation<bool>^ info2, Windows::Foundation::AsyncStatus st2) {
+                                        bool ok2 = false;
                                         if (st2 == Windows::Foundation::AsyncStatus::Completed) {
-                                            try { if (info2->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(120); } catch (...) {}
+                                            try { ok2 = info2->GetResults(); } catch (...) {}
+                                        }
+                                        if (ok2) {
+                                            WINRT_UpdateSDLDisplayRefreshRate(120);
+                                        } else {
+                                            try {
+                                                auto op3 = WINRT_StartBest120HzRequest(2);
+                                                if (op3 != nullptr) {
+                                                    op3->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+                                                        [](Windows::Foundation::IAsyncOperation<bool>^ info3, Windows::Foundation::AsyncStatus st3) {
+                                                            if (st3 == Windows::Foundation::AsyncStatus::Completed) {
+                                                                try { if (info3->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(120); } catch (...) {}
+                                                            }
+                                                        });
+                                                }
+                                            } catch (...) {}
                                         }
                                     });
                             }
@@ -1611,7 +1647,7 @@ void SDL_WinRTApp::Run()
 #endif
     SDL_SetMainReady();
 '@
-        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V3Run.Trim(), 1)
+        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V4Run.Trim(), 1)
 
         $newAppActivated = @'
 void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivatedEventArgs^ args)
@@ -1641,7 +1677,7 @@ SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
 
     if ($appModified) {
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + HDR-safe 120Hz HDMI switch + FOCUS_GAINED/LOST events"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + clean SDR 120Hz HDMI switch + FOCUS_GAINED/LOST events"
     }
 }
 

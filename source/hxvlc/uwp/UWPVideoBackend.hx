@@ -553,18 +553,33 @@ struct PlayerSlot {
 		if (!mappedOk) return;
 
 		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
+		uint64_t* p64 = (uint64_t*)pumpBuf.data();
+		size_t qwords = needed >> 3;
 		if (swapNow) {
-			uint64_t* p64 = (uint64_t*)pumpBuf.data();
-			size_t qwords = needed >> 3;
 			for (size_t i = 0; i < qwords; ++i) {
 				uint64_t px64 = p64[i];
-				p64[i] = (px64 & 0xFF00FF00FF00FF00ULL) | ((px64 & 0x00FF000000FF0000ULL) >> 16) | ((px64 & 0x000000FF000000FFULL) << 16);
+				p64[i] = 0xFF000000FF000000ULL
+					| (px64 & 0x0000FF000000FF00ULL)
+					| ((px64 & 0x00FF000000FF0000ULL) >> 16)
+					| ((px64 & 0x000000FF000000FFULL) << 16);
 			}
 			if ((needed & 4u) != 0) {
 				uint32_t* p32 = (uint32_t*)pumpBuf.data();
 				size_t lastIdx = (needed >> 2) - 1;
 				uint32_t px = p32[lastIdx];
-				p32[lastIdx] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+				p32[lastIdx] = 0xFF000000u
+					| (px & 0x0000FF00u)
+					| ((px & 0x00FF0000u) >> 16)
+					| ((px & 0x000000FFu) << 16);
+			}
+		} else {
+			for (size_t i = 0; i < qwords; ++i) {
+				p64[i] |= 0xFF000000FF000000ULL;
+			}
+			if ((needed & 4u) != 0) {
+				uint32_t* p32 = (uint32_t*)pumpBuf.data();
+				size_t lastIdx = (needed >> 2) - 1;
+				p32[lastIdx] |= 0xFF000000u;
 			}
 		}
 
@@ -1474,14 +1489,20 @@ class UWPVideoBackend
 					size_t qwords = needed >> 3;
 					for (size_t i = 0; i < qwords; ++i) {
 						uint64_t px64 = src64[i];
-						dst64[i] = (px64 & 0xFF00FF00FF00FF00ULL) | ((px64 & 0x00FF000000FF0000ULL) >> 16) | ((px64 & 0x000000FF000000FFULL) << 16);
+						dst64[i] = 0xFF000000FF000000ULL
+							| (px64 & 0x0000FF000000FF00ULL)
+							| ((px64 & 0x00FF000000FF0000ULL) >> 16)
+							| ((px64 & 0x000000FF000000FFULL) << 16);
 					}
 					if ((needed & 4u) != 0) {
 						const uint32_t* src32 = (const uint32_t*)src;
 						uint32_t* dst32 = (uint32_t*)dst;
 						size_t lastIdx = (needed >> 2) - 1;
 						uint32_t px = src32[lastIdx];
-						dst32[lastIdx] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+						dst32[lastIdx] = 0xFF000000u
+							| (px & 0x0000FF00u)
+							| ((px & 0x00FF0000u) >> 16)
+							| ((px & 0x000000FFu) << 16);
 					}
 				} else {
 					memcpy(dst, src, needed);

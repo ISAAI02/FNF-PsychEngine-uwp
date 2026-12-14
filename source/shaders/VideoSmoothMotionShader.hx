@@ -7,31 +7,25 @@ import openfl.display3D.Context3DWrapMode;
 
 class VideoSmoothMotionShader extends FlxShader
 {
-	@:glFragmentHeader('
-		uniform bool hasTransform;
-		uniform bool hasColorTransform;
+	@:glFragmentSource('
+		#pragma header
+
 		uniform sampler2D prevBitmap;
 		uniform float uBlend;
 		uniform vec2 uTexelStep;
 
-		vec4 applyFlxTransform(vec4 color)
+		vec4 applyVideoTransform(vec4 color)
 		{
+			color.a = 1.0;
 			if (!hasTransform)
 			{
 				return color;
-			}
-
-			if (color.a == 0.0)
-			{
-				return vec4(0.0, 0.0, 0.0, 0.0);
 			}
 
 			if (!hasColorTransform)
 			{
 				return color * openfl_Alphav;
 			}
-
-			color = vec4(color.rgb / color.a, color.a);
 
 			mat4 colorMultiplier = mat4(0.0);
 			colorMultiplier[0][0] = openfl_ColorMultiplierv.x;
@@ -47,9 +41,6 @@ class VideoSmoothMotionShader extends FlxShader
 			}
 			return vec4(0.0, 0.0, 0.0, 0.0);
 		}
-	')
-	@:glFragmentSource('
-		#pragma header
 
 		float smoothLuma(vec3 c)
 		{
@@ -64,14 +55,14 @@ class VideoSmoothMotionShader extends FlxShader
 
 			if (blend >= 0.995)
 			{
-				gl_FragColor = applyFlxTransform(currRaw);
+				gl_FragColor = applyVideoTransform(currRaw);
 				return;
 			}
 
 			vec4 prevRaw = texture2D(prevBitmap, uv);
 			if (currRaw.a <= 0.001 || prevRaw.a <= 0.001)
 			{
-				gl_FragColor = applyFlxTransform(currRaw);
+				gl_FragColor = applyVideoTransform(currRaw);
 				return;
 			}
 
@@ -85,7 +76,7 @@ class VideoSmoothMotionShader extends FlxShader
 			float cutWeight = 1.0 - smoothstep(0.18, 0.38, max(diffLum, maxChanDiff * 0.72));
 			if (cutWeight <= 0.01)
 			{
-				gl_FragColor = applyFlxTransform(currRaw);
+				gl_FragColor = applyVideoTransform(currRaw);
 				return;
 			}
 
@@ -111,7 +102,7 @@ class VideoSmoothMotionShader extends FlxShader
 			vec4 interp = mix(prevSample, currSample, t);
 			vec4 finalColor = mix(currRaw, interp, cutWeight);
 
-			gl_FragColor = applyFlxTransform(finalColor);
+			gl_FragColor = applyVideoTransform(finalColor);
 		}
 	')
 	public function new()

@@ -157,7 +157,8 @@ jobs:
       - name: Package & Sign Xbox Series UWP (.appx + Credentials)
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\package-uwp.ps1"
+          $manifestVer = "1.0.4.$($env:GITHUB_RUN_NUMBER)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\package-uwp.ps1" -ManifestVersion $manifestVer
 
       - name: Upload Xbox Series UWP Package Artifact
         uses: actions/upload-artifact@v4
