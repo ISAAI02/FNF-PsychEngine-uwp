@@ -1085,7 +1085,10 @@ class Video extends Bitmap
 	private static var uwpBytesPool:Array<Bytes> = [];
 
 	@:noCompletion
-	private static var uwpTexturePool:Array<{ctx:openfl.display3D.Context3D, w:Int, h:Int, tex:Texture}> = [];
+	private static var uwpTexturePool:Array<{ctx:openfl.display3D.Context3D, w:Int, h:Int, tex:Texture, dirty:Bool}> = [];
+
+	@:noCompletion
+	private static var lastAcquiredTextureDirty:Bool = false;
 
 	@:noCompletion
 	private static var activeUwpVideos:Array<Video> = [];
@@ -1120,6 +1123,7 @@ class Video extends Bitmap
 	@:noCompletion
 	private static function acquireUwpTexture(ctx:openfl.display3D.Context3D, width:Int, height:Int):Texture
 	{
+		lastAcquiredTextureDirty = false;
 		var i:Int = uwpTexturePool.length - 1;
 		while (i >= 0)
 		{
@@ -1133,6 +1137,7 @@ class Video extends Bitmap
 			else if (item.w == width && item.h == height && item.tex != null)
 			{
 				final tex:Texture = item.tex;
+				lastAcquiredTextureDirty = item.dirty;
 				uwpTexturePool.splice(i, 1);
 				return tex;
 			}
@@ -1148,7 +1153,7 @@ class Video extends Bitmap
 			return;
 		if (ctx != null && width > 0 && height > 0 && uwpTexturePool.length < 2)
 		{
-			uwpTexturePool.push({ctx: ctx, w: width, h: height, tex: tex});
+			uwpTexturePool.push({ctx: ctx, w: width, h: height, tex: tex, dirty: true});
 			return;
 		}
 		tex.dispose();
@@ -1189,7 +1194,7 @@ class Video extends Bitmap
 			}
 			while (texCount < 2 && uwpTexturePool.length < 2)
 			{
-				uwpTexturePool.push({ctx: ctx, w: 1280, h: 720, tex: new Texture(ctx, 1280, 720)});
+				uwpTexturePool.push({ctx: ctx, w: 1280, h: 720, tex: new Texture(ctx, 1280, 720), dirty: false});
 				texCount++;
 			}
 		}
@@ -1522,6 +1527,11 @@ class Video extends Bitmap
 			if (frameBufferBytes == null)
 				frameBufferBytes = acquireUwpBytes(byteLen);
 			frameTypedArray = UInt8Array.fromBytes(frameBufferBytes);
+			if (lastAcquiredTextureDirty)
+			{
+				frameBufferBytes.fill(0, byteLen, 0);
+				cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
+			}
 			hasVideoFrame = false;
 			UWPVideoBackend.setSwapRB(uwpId, TextureBase.__supportsBGRA == false);
 		}

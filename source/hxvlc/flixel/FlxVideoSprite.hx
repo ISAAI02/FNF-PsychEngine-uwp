@@ -103,13 +103,6 @@ class FlxVideoSprite extends FlxSprite
 			bitmap.togglePaused();
 	}
 
-	public override function draw():Void
-	{
-		if (bitmap == null || !bitmap.hasVideoFrame)
-			return;
-		super.draw();
-	}
-
 	public override function destroy():Void
 	{
 		if (bitmap != null)
