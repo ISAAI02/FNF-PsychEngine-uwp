@@ -1376,11 +1376,18 @@ if (Test-Path $oalBindingsCpp) {
 # 6d. Patch SDL_winrtapp_direct3d.cpp & SDL_winrtvideo.cpp:
 #     - Always mark BackRequestedEventArgs->Handled = true so pressing Xbox controller 'B' button
 #       navigates back inside Psych Engine menus instead of suspending/minimizing to the Xbox Dashboard!
-#     - Switch Xbox Series X|S HDMI output to 120Hz SDR AFTER CoreWindow->Activate() (in OnAppActivated + Run + OnResuming),
-#       WITHOUT rejecting HDR-capable 120Hz TVs/monitors (IsSmpte2084Supported == true still supports SDR via HdmiDisplayHdrOption::None!)
+#     - Switch Xbox Series X|S HDMI output to 120Hz (preserving active HDR10/Dolby/SDR mode first,
+#       falling back to HdmiDisplayHdrOption::None if needed) and expose WINRT_Request120HzAsync().
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V3")) {
+        if (Test-Path (Join-Path $limeRoot ".git")) {
+            & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V3 patch"
+            $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
+        }
+    }
     $appModified = $false
 
     $oldBackCheck = 'if (SDL_GetHintBoolean(SDL_HINT_WINRT_HANDLE_BACK_BUTTON, SDL_FALSE)) {'
@@ -1414,14 +1421,26 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V2")) {
-        $runAnchor = @"
-void SDL_WinRTApp::Run()
-{
-    SDL_SetMainReady();
-"@
-        $hdmi120V2Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V2 */
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V3")) {
+        $appText = $appText.Replace(
+            "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
+            "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);"
+        )
+        $appText = $appText.Replace(
+            "            if (SDL_GetKeyboardFocus() != window) {`n                SDL_SetKeyboardFocus(window);`n            }",
+            "            if (SDL_GetKeyboardFocus() != window) {`n                SDL_SetKeyboardFocus(window);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);"
+        )
+        $appText = $appText.Replace(
+            "            if (SDL_GetKeyboardFocus() == window) {`r`n                SDL_SetKeyboardFocus(NULL);`r`n            }",
+            "            if (SDL_GetKeyboardFocus() == window) {`r`n                SDL_SetKeyboardFocus(NULL);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);"
+        )
+        $appText = $appText.Replace(
+            "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }",
+            "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);"
+        )
+
+        $hdmi120V3Run = @'
+/* PSYCH_UWP_HDMI_120HZ_V3 */
 extern "C" {
 volatile int WINRT_ActiveRefreshRateHz = 60;
 }
@@ -1439,7 +1458,7 @@ static void WINRT_UpdateSDLDisplayRefreshRate(int hz)
     }
 }
 
-static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(int skipRank)
+static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(int attempt)
 {
     try {
         auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
@@ -1465,21 +1484,20 @@ static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(i
             if (m->RefreshRate < 118.0 || m->RefreshRate > 121.0) continue;
 
             int score = 0;
-            if (m->IsSdrLuminanceSupported) score += 50000;
             if (cur != nullptr &&
                 m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
                 m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
-                score += 20000;
+                score += 40000;
             } else if (m->ResolutionHeightInRawPixels >= 1080) {
                 score += (int)m->ResolutionHeightInRawPixels * 2;
             } else {
                 score += (int)m->ResolutionHeightInRawPixels;
             }
-            if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) score += 600;
-            if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) score += 400;
-            if (m->BitsPerPixel == 24) score += 100;
-            else score += (int)m->BitsPerPixel;
-            if (m->RefreshRate >= 119.95) score += 5;
+            if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) score += 2000;
+            if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) score += 2000;
+            if (m->IsSdrLuminanceSupported) score += 1000;
+            if (m->IsSmpte2084Supported) score += 500;
+            if (m->RefreshRate >= 119.95) score += 10;
 
             if (score > score1) {
                 score2 = score1;
@@ -1492,12 +1510,15 @@ static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBest120HzRequest(i
             }
         }
 
-        auto chosen = (skipRank == 0) ? best1 : best2;
+        auto chosen = (attempt >= 2 && best2 != nullptr) ? best2 : best1;
         if (chosen != nullptr) {
-            return hdmi->RequestSetCurrentDisplayModeAsync(
-                chosen,
-                Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
-            );
+            if (attempt == 1) {
+                return hdmi->RequestSetCurrentDisplayModeAsync(
+                    chosen,
+                    Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
+                );
+            }
+            return hdmi->RequestSetCurrentDisplayModeAsync(chosen);
         }
     } catch (...) {}
     return nullptr;
@@ -1509,34 +1530,34 @@ static void WINRT_WaitAndVerify120HzBeforeMain()
 {
     try {
         CoreWindow^ win = CoreWindow::GetForCurrentThread();
-        if (win != nullptr && g_pendingHdmiOp == nullptr) {
-            g_pendingHdmiOp = WINRT_StartBest120HzRequest(0);
-        }
-        if (win != nullptr && g_pendingHdmiOp != nullptr) {
+        if (win == nullptr) return;
+
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            auto hdmiChk = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+            if (hdmiChk != nullptr) {
+                auto curChk = hdmiChk->GetCurrentDisplayMode();
+                if (curChk != nullptr && curChk->RefreshRate >= 118.0) {
+                    WINRT_UpdateSDLDisplayRefreshRate(120);
+                    return;
+                }
+            }
+            auto op = (attempt == 0 && g_pendingHdmiOp != nullptr) ? g_pendingHdmiOp : WINRT_StartBest120HzRequest(attempt);
+            if (attempt == 0) g_pendingHdmiOp = nullptr;
+            if (op == nullptr) break;
+
             ULONGLONG t0 = GetTickCount64();
-            while (g_pendingHdmiOp->Status == Windows::Foundation::AsyncStatus::Started &&
-                   (GetTickCount64() - t0) < 1800) {
+            while (op->Status == Windows::Foundation::AsyncStatus::Started &&
+                   (GetTickCount64() - t0) < 1500) {
                 win->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
                 Sleep(4);
             }
             bool ok = false;
-            if (g_pendingHdmiOp->Status == Windows::Foundation::AsyncStatus::Completed) {
-                try { ok = g_pendingHdmiOp->GetResults(); } catch (...) {}
+            if (op->Status == Windows::Foundation::AsyncStatus::Completed) {
+                try { ok = op->GetResults(); } catch (...) {}
             }
-            g_pendingHdmiOp = nullptr;
-
-            if (!ok) {
-                auto retryOp = WINRT_StartBest120HzRequest(1);
-                if (retryOp != nullptr) {
-                    ULONGLONG t1 = GetTickCount64();
-                    while (retryOp->Status == Windows::Foundation::AsyncStatus::Started &&
-                           (GetTickCount64() - t1) < 1800) {
-                        win->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-                        Sleep(4);
-                    }
-                }
-            }
+            if (ok) break;
         }
+
         auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
         if (hdmi != nullptr) {
             auto cur = hdmi->GetCurrentDisplayMode();
@@ -1546,6 +1567,41 @@ static void WINRT_WaitAndVerify120HzBeforeMain()
         }
     } catch (...) {}
 }
+
+extern "C" void WINRT_Request120HzAsync()
+{
+    try {
+        CoreWindow^ win = CoreWindow::GetForCurrentThread();
+        if (win == nullptr) return;
+        auto op = WINRT_StartBest120HzRequest(0);
+        if (op != nullptr) {
+            op->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+                [](Windows::Foundation::IAsyncOperation<bool>^ info, Windows::Foundation::AsyncStatus st) {
+                    bool ok = false;
+                    if (st == Windows::Foundation::AsyncStatus::Completed) {
+                        try { ok = info->GetResults(); } catch (...) {}
+                    }
+                    if (ok) {
+                        WINRT_UpdateSDLDisplayRefreshRate(120);
+                    } else {
+                        try {
+                            auto op2 = WINRT_StartBest120HzRequest(1);
+                            if (op2 != nullptr) {
+                                op2->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+                                    [](Windows::Foundation::IAsyncOperation<bool>^ info2, Windows::Foundation::AsyncStatus st2) {
+                                        if (st2 == Windows::Foundation::AsyncStatus::Completed) {
+                                            try { if (info2->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(120); } catch (...) {}
+                                        }
+                                    });
+                            }
+                        } catch (...) {}
+                    }
+                });
+        }
+    } catch (...) {}
+}
+#else
+extern "C" void WINRT_Request120HzAsync() {}
 #endif
 
 void SDL_WinRTApp::Run()
@@ -1555,14 +1611,8 @@ void SDL_WinRTApp::Run()
 #endif
     SDL_SetMainReady();
 '@
-        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V2Run.Trim(), 1)
+        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V3Run.Trim(), 1)
 
-        $oldAppActivated = @"
-void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivatedEventArgs^ args)
-{
-    CoreWindow::GetForCurrentThread()->Activate();
-}
-"@
         $newAppActivated = @'
 void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivatedEventArgs^ args)
 {
@@ -1582,19 +1632,7 @@ void SDL_WinRTApp::OnAppActivated(CoreApplicationView^ applicationView, IActivat
         $newResuming = @'
 SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
 #if NTDDI_VERSION >= NTDDI_WIN10
-    try {
-        auto op = WINRT_StartBest120HzRequest(0);
-        if (op != nullptr) {
-            op->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
-                [](Windows::Foundation::IAsyncOperation<bool>^ info, Windows::Foundation::AsyncStatus st) {
-                    if (st == Windows::Foundation::AsyncStatus::Completed) {
-                        try {
-                            if (info->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(120);
-                        } catch (...) {}
-                    }
-                });
-        }
-    } catch (...) {}
+    WINRT_Request120HzAsync();
 #endif
 '@
         $appText = $appText.Replace($oldResuming, $newResuming.Trim())
@@ -1603,7 +1641,7 @@ SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
 
     if ($appModified) {
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + post-Activate SDR/HDR-capable 120Hz HDMI mode switch"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + HDR-safe 120Hz HDMI switch + FOCUS_GAINED/LOST events"
     }
 }
 
@@ -1629,40 +1667,132 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 }
 
 # 6e. Patch SDLApplication.cpp:
-#     - Replace tight SDL_PumpEvents/YieldProcessor spin-wait with high-resolution CreateWaitableTimerExW + QPC pacing
-#     - Eliminate Xbox Guide focus-lost CPU/Dispatcher saturation when !g_winrtWindowFocused
-#     - Enforce 60/120 FPS strictly via QPC without hardware VSync or VRR (SDL_GL_SetSwapInterval(0))
+#     - Direct libEGL.dll eglSwapInterval(0) + ANGLE DXGI IDXGIDevice1::SetMaximumFrameLatency(2)
+#       so ANGLE SwapChain11 never throttles Present() to 60/61 FPS on 120Hz Xbox/Windows output
+#     - Validate CREATE_WAITABLE_TIMER_HIGH_RESOLUTION at startup (never fall back to 15.625ms flags=0 timer!)
+#     - Unstick Xbox Guide focus state on SHOWN/EXPOSED/gamepad activity so menu/game never stays stuck at 61 FPS
+#     - Pure QPC frame pacing without hardware VSync or VRR
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V4")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V5")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V4 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V5 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V4")) {
-        $sdlAppText = $sdlAppText.Replace(
-            "#include <system/System.h>",
-            "#include <system/System.h>`r`n#ifdef HX_WINRT`r`n#include <Windows.h>`r`nstatic bool g_winrtSwapZeroApplied = false;`r`nstatic bool g_winrtWindowFocused = true;`r`nstatic HANDLE g_winrtWaitTimer = nullptr;`r`nstatic bool g_winrtWaitTimerInit = false;`r`n#endif`r`n/* PSYCH_UWP_QPC_120_V4 */"
-        )
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V5")) {
+        $winrtHeaderInject = @'
+#include <system/System.h>
+#ifdef HX_WINRT
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+extern "C" void WINRT_Request120HzAsync();
 
-        $oldSetFrameRate = @"
-	void SDLApplication::SetFrameRate (double frameRate) {
+static bool g_winrtSwapZeroApplied = false;
+static bool g_winrtDxgiLatencyApplied = false;
+static bool g_winrtGuideOverlayOpen = false;
+static HANDLE g_winrtWaitTimer = nullptr;
+static bool g_winrtWaitTimerInit = false;
+static bool g_winrtHdmi120Requested = false;
 
-		if (frameRate > 0) {
-
-			framePeriod = 1000.0 / frameRate;
-
-		} else {
-
-			framePeriod = 1000.0;
-
+static void WINRT_ConfigureAngleSwapChain()
+{
+	if (SDL_GL_GetCurrentContext () == NULL) return;
+	if (!g_winrtSwapZeroApplied) {
+		SDL_GL_SetSwapInterval (0);
+		static HMODULE hEgl = nullptr;
+		if (!hEgl) {
+			hEgl = LoadPackagedLibrary (L"libEGL.dll", 0);
 		}
-
+		if (hEgl) {
+			typedef void* (__stdcall *eglGetCurDpyFn)(void);
+			typedef unsigned int (__stdcall *eglSwapIntFn)(void*, int);
+			auto pGetDpy = (eglGetCurDpyFn)GetProcAddress (hEgl, "eglGetCurrentDisplay");
+			auto pSwapInt = (eglSwapIntFn)GetProcAddress (hEgl, "eglSwapInterval");
+			if (pGetDpy && pSwapInt) {
+				void* dpy = pGetDpy ();
+				if (dpy) {
+					pSwapInt (dpy, 0);
+				}
+			}
+			if (!g_winrtDxgiLatencyApplied) {
+				typedef unsigned int (__stdcall *eglQueryDpyAttribFn)(void*, int, intptr_t*);
+				typedef unsigned int (__stdcall *eglQueryDevAttribFn)(void*, int, intptr_t*);
+				auto pQryDpy = (eglQueryDpyAttribFn)GetProcAddress (hEgl, "eglQueryDisplayAttribEXT");
+				auto pQryDev = (eglQueryDevAttribFn)GetProcAddress (hEgl, "eglQueryDeviceAttribEXT");
+				void* dpy = pGetDpy ? pGetDpy () : nullptr;
+				if (pQryDpy && pQryDev && dpy) {
+					intptr_t eglDev = 0;
+					intptr_t d3dDevPtr = 0;
+					if (pQryDpy (dpy, 0x322C /* EGL_DEVICE_EXT */, &eglDev) && eglDev != 0 &&
+					    pQryDev ((void*)eglDev, 0x33A1 /* EGL_D3D11_DEVICE_ANGLE */, &d3dDevPtr) && d3dDevPtr != 0) {
+						IUnknown* unk = reinterpret_cast<IUnknown*> (d3dDevPtr);
+						IDXGIDevice1* dxgiDev1 = nullptr;
+						if (SUCCEEDED (unk->QueryInterface (__uuidof (IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1 != nullptr) {
+							dxgiDev1->SetMaximumFrameLatency (2);
+							dxgiDev1->Release ();
+							g_winrtDxgiLatencyApplied = true;
+						}
+					}
+				}
+			}
+		}
+		g_winrtSwapZeroApplied = true;
 	}
-"@
+}
+
+static void WINRT_InitHighResTimerOnce (double ticksPerMs)
+{
+	if (g_winrtWaitTimerInit) return;
+	g_winrtWaitTimerInit = true;
+	HANDLE h = CreateWaitableTimerExW (nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+	if (!h) {
+		g_winrtWaitTimer = nullptr;
+		return;
+	}
+	LARGE_INTEGER dueTime;
+	dueTime.QuadPart = -10000LL; /* 1.0 ms test */
+	Uint64 t0 = SDL_GetPerformanceCounter ();
+	if (SetWaitableTimer (h, &dueTime, 0, nullptr, nullptr, FALSE)) {
+		WaitForSingleObjectEx (h, 20, FALSE);
+	}
+	double actualMs = (double)(SDL_GetPerformanceCounter () - t0) / ticksPerMs;
+	if (actualMs > 4.0) {
+		/* Quantized to 15.625ms by OS/Xbox sandbox: do NOT use for 8.33ms pacing */
+		CloseHandle (h);
+		g_winrtWaitTimer = nullptr;
+	} else {
+		g_winrtWaitTimer = h;
+	}
+}
+
+static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
+{
+	if (!ev) return;
+	if (ev->type == SDL_WINDOWEVENT) {
+		if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST || ev->window.event == SDL_WINDOWEVENT_MINIMIZED) {
+			g_winrtGuideOverlayOpen = true;
+		} else if (ev->window.event == SDL_WINDOWEVENT_FOCUS_GAINED || ev->window.event == SDL_WINDOWEVENT_RESTORED ||
+		           ev->window.event == SDL_WINDOWEVENT_SHOWN || ev->window.event == SDL_WINDOWEVENT_EXPOSED) {
+			g_winrtGuideOverlayOpen = false;
+		}
+	} else if (ev->type == SDL_CONTROLLERBUTTONDOWN || ev->type == SDL_CONTROLLERBUTTONUP ||
+	           ev->type == SDL_JOYBUTTONDOWN || ev->type == SDL_JOYHATMOTION ||
+	           ev->type == SDL_KEYDOWN || ev->type == SDL_MOUSEBUTTONDOWN) {
+		g_winrtGuideOverlayOpen = false;
+	}
+}
+#endif
+/* PSYCH_UWP_QPC_120_V5 */
+'@
+        $sdlAppText = $sdlAppText.Replace("#include <system/System.h>", $winrtHeaderInject.Trim())
+
         $newSetFrameRate = @'
 	void SDLApplication::SetFrameRate (double frameRate) {
 
@@ -1677,9 +1807,15 @@ if (Test-Path $sdlAppCpp) {
 		}
 
 		#ifdef HX_WINRT
-		if (SDL_GL_GetCurrentContext () != NULL) {
-			SDL_GL_SetSwapInterval (0);
-			g_winrtSwapZeroApplied = true;
+		g_winrtSwapZeroApplied = false;
+		WINRT_ConfigureAngleSwapChain ();
+		if (frameRate >= 115.0) {
+			if (!g_winrtHdmi120Requested) {
+				g_winrtHdmi120Requested = true;
+				WINRT_Request120HzAsync ();
+			}
+		} else {
+			g_winrtHdmi120Requested = false;
 		}
 		#endif
 
@@ -1707,23 +1843,15 @@ if (Test-Path $sdlAppCpp) {
 				qpcNext = (double)qpcLast;
 			}
 
-			if (!g_winrtWaitTimerInit) {
-				g_winrtWaitTimerInit = true;
-				g_winrtWaitTimer = CreateWaitableTimerExW (nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
-				if (!g_winrtWaitTimer) {
-					g_winrtWaitTimer = CreateWaitableTimerExW (nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-				}
-			}
+			const double ticksPerMs = (double)qpcFreq / 1000.0;
+			WINRT_InitHighResTimerOnce (ticksPerMs);
 
 			while (SDL_PollEvent (&event)) {
-				if (event.type == SDL_WINDOWEVENT) {
-					if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
-						g_winrtWindowFocused = false;
-					} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
-						g_winrtWindowFocused = true;
-						qpcLast = SDL_GetPerformanceCounter ();
-						qpcNext = (double)qpcLast;
-					}
+				WINRT_TrackEventForGuideState (&event);
+				if (event.type == SDL_WINDOWEVENT &&
+				    (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED)) {
+					qpcLast = SDL_GetPerformanceCounter ();
+					qpcNext = (double)qpcLast;
 				}
 				HandleEvent (&event);
 				event.type = -1;
@@ -1740,29 +1868,18 @@ if (Test-Path $sdlAppCpp) {
 				return active;
 			}
 
-			/* Ensure VSync is disabled on HX_WINRT so 60/120 FPS runs purely via QPC without VSync/VRR */
-			if (!g_winrtSwapZeroApplied && SDL_GL_GetCurrentContext () != NULL) {
-				SDL_GL_SetSwapInterval (0);
-				g_winrtSwapZeroApplied = true;
-			}
+			/* Enforce swapInterval=0 & IDXGIDevice1 MaxFrameLatency=2 so 60/120 FPS never caps at 61 FPS */
+			WINRT_ConfigureAngleSwapChain ();
 
-			const double ticksPerMs = (double)qpcFreq / 1000.0;
 			const double periodTicks = framePeriod * ticksPerMs;
 			Uint64 now = SDL_GetPerformanceCounter ();
 
-			if (!g_winrtWindowFocused) {
-				/* Xbox Guide or constrained focus-lost state: yield CPU cleanly with zero CoreDispatcher/busy-spin pressure */
+			if (g_winrtGuideOverlayOpen) {
 				System::GCEnterBlocking ();
 				SDL_Delay (16);
 				System::GCExitBlocking ();
 				while (SDL_PollEvent (&event)) {
-					if (event.type == SDL_WINDOWEVENT) {
-						if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
-							g_winrtWindowFocused = false;
-						} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
-							g_winrtWindowFocused = true;
-						}
-					}
+					WINRT_TrackEventForGuideState (&event);
 					HandleEvent (&event);
 					event.type = -1;
 					if (!active)
@@ -1790,51 +1907,36 @@ if (Test-Path $sdlAppCpp) {
 
 			if ((double)now < qpcNext) {
 				double remainMs = (qpcNext - (double)now) / ticksPerMs;
-				if (remainMs > 2.2) {
-					if (g_winrtWaitTimer != nullptr) {
-						double sleepMs = remainMs - 1.2;
-						if (sleepMs > 30.0) sleepMs = 30.0;
-						LARGE_INTEGER dueTime;
-						dueTime.QuadPart = -(LONGLONG)(sleepMs * 10000.0);
-						System::GCEnterBlocking ();
-						if (SetWaitableTimer (g_winrtWaitTimer, &dueTime, 0, nullptr, nullptr, FALSE)) {
-							WaitForSingleObjectEx (g_winrtWaitTimer, 25, FALSE);
-						} else {
-							SDL_Delay (1);
-						}
-						System::GCExitBlocking ();
-					} else {
-						System::GCEnterBlocking ();
-						while ((double)SDL_GetPerformanceCounter () < qpcNext) {
-							double r = (qpcNext - (double)SDL_GetPerformanceCounter ()) / ticksPerMs;
-							if (r <= 16.5) break;
-							SDL_Delay (1);
-						}
-						System::GCExitBlocking ();
+				if (g_winrtWaitTimer != nullptr && remainMs > 2.0) {
+					double sleepMs = remainMs - 1.3;
+					if (sleepMs > 30.0) sleepMs = 30.0;
+					LARGE_INTEGER dueTime;
+					dueTime.QuadPart = -(LONGLONG)(sleepMs * 10000.0);
+					System::GCEnterBlocking ();
+					if (SetWaitableTimer (g_winrtWaitTimer, &dueTime, 0, nullptr, nullptr, FALSE)) {
+						WaitForSingleObjectEx (g_winrtWaitTimer, 25, FALSE);
 					}
+					System::GCExitBlocking ();
+				} else if (remainMs > 17.0) {
+					System::GCEnterBlocking ();
+					while ((double)SDL_GetPerformanceCounter () < qpcNext) {
+						double r = (qpcNext - (double)SDL_GetPerformanceCounter ()) / ticksPerMs;
+						if (r <= 17.0) break;
+						SDL_Delay (1);
+					}
+					System::GCExitBlocking ();
 				}
 
 				for (;;) {
 					now = SDL_GetPerformanceCounter ();
-					if ((double)now >= qpcNext)
+					double r = (qpcNext - (double)now) / ticksPerMs;
+					if (r <= 0.0)
 						break;
-					YieldProcessor ();
-				}
-
-				while (SDL_PollEvent (&event)) {
-					if (event.type == SDL_WINDOWEVENT) {
-						if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST || event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
-							g_winrtWindowFocused = false;
-						} else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || event.window.event == SDL_WINDOWEVENT_RESTORED) {
-							g_winrtWindowFocused = true;
-							qpcLast = SDL_GetPerformanceCounter ();
-							qpcNext = (double)qpcLast;
-						}
+					if (r > 1.5) {
+						SwitchToThread ();
+					} else {
+						YieldProcessor ();
 					}
-					HandleEvent (&event);
-					event.type = -1;
-					if (!active)
-						return active;
 				}
 			}
 
@@ -1868,7 +1970,7 @@ if (Test-Path $sdlAppCpp) {
             $winrtUpdateBlock.Trim()
         )
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> QPC sub-millisecond frame limiter + 120Hz hardware vblank lock on HX_WINRT"
+        Write-Host "[Patched] $sdlAppCpp -> ANGLE latency=2 + verified high-res QPC 120 FPS + unstuck Guide state"
     }
 }
 

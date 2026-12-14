@@ -46,6 +46,7 @@ static CRITICAL_SECTION g_mapLock;
 static CRITICAL_SECTION g_poolLock;
 static int g_nextId = 1;
 static volatile LONG g_replenishRunning = 0;
+static std::atomic<int> g_activeVideoCount{0};
 
 struct WarmPlayerItem {
 	Windows::Media::Playback::MediaPlayer^ player = nullptr;
@@ -121,7 +122,7 @@ static void ReplenishWarmPoolAsync()
 			EnterCriticalSection(&g_poolLock);
 			size_t curSize = g_warmPool.size();
 			LeaveCriticalSection(&g_poolLock);
-			if (curSize >= 2) break;
+			if (curSize >= 4) break;
 
 			Windows::Media::Playback::MediaPlayer^ mp = nullptr;
 			try {
@@ -204,11 +205,13 @@ static T WaitAsyncWorker(Windows::Foundation::IAsyncOperation<T>^ op, DWORD time
 	return res;
 }
 
-static void ClampVideoDims(uint32_t& w, uint32_t& h)
+static void ClampVideoDims(uint32_t& w, uint32_t& h, uint32_t maxW = 1280u, uint32_t maxH = 720u)
 {
-	if (w > 1280u || h > 720u) {
-		double sx = 1280.0 / (double)w;
-		double sy = 720.0 / (double)h;
+	if (maxW == 0u) maxW = 1280u;
+	if (maxH == 0u) maxH = 720u;
+	if (w > maxW || h > maxH) {
+		double sx = (double)maxW / (double)w;
+		double sy = (double)maxH / (double)h;
 		double sc = (sx < sy) ? sx : sy;
 		w = ((uint32_t)((double)w * sc)) & ~1u;
 		h = ((uint32_t)((double)h * sc)) & ~1u;
@@ -264,11 +267,14 @@ struct PlayerSlot {
 
 	uint32_t videoW = 0;
 	uint32_t videoH = 0;
+	uint32_t maxClampW = 1280u;
+	uint32_t maxClampH = 720u;
 	int64_t durationMs = 0;
 	int64_t cachedPosMs = 0;
 	uint32_t loadGeneration = 0;
 
 	bool closing = false;
+	bool activeCounted = false;
 	bool isOpened = false;
 	bool wantPlay = false;
 	bool paused = false;
@@ -295,6 +301,18 @@ struct PlayerSlot {
 		}
 		DeleteCriticalSection(&bufLock);
 		DeleteCriticalSection(&cs);
+	}
+
+	void UpdateActiveCountLocked() {
+		const bool shouldCount = (!closing && isOpened && wantPlay && !paused);
+		if (shouldCount && !activeCounted) {
+			activeCounted = true;
+			g_activeVideoCount.fetch_add(1, std::memory_order_relaxed);
+		} else if (!shouldCount && activeCounted) {
+			activeCounted = false;
+			int prev = g_activeVideoCount.fetch_sub(1, std::memory_order_relaxed);
+			if (prev <= 0) g_activeVideoCount.store(0, std::memory_order_relaxed);
+		}
 	}
 
 	void EnqueueCmdLocked(int type, int64_t i64Val, double dVal) {
@@ -414,7 +432,7 @@ struct PlayerSlot {
 				uint32_t w = sess->NaturalVideoWidth;
 				uint32_t h = sess->NaturalVideoHeight;
 				if (w > 0 && h > 0) {
-					ClampVideoDims(w, h);
+					ClampVideoDims(w, h, maxClampW, maxClampH);
 					if (w != videoW || h != videoH || winrtSurface == nullptr || !gpuTex || !stageTex[0] || !stageTex[1]) {
 						bool sizeChanged = (videoW != 0 && (w != videoW || h != videoH));
 						EnsureSurfacesLocked(w, h);
@@ -536,11 +554,17 @@ struct PlayerSlot {
 
 		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
 		if (swapNow) {
-			uint32_t* p32 = (uint32_t*)pumpBuf.data();
-			size_t count = needed >> 2;
-			for (size_t i = 0; i < count; ++i) {
-				uint32_t px = p32[i];
-				p32[i] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+			uint64_t* p64 = (uint64_t*)pumpBuf.data();
+			size_t qwords = needed >> 3;
+			for (size_t i = 0; i < qwords; ++i) {
+				uint64_t px64 = p64[i];
+				p64[i] = (px64 & 0xFF00FF00FF00FF00ULL) | ((px64 & 0x00FF000000FF0000ULL) >> 16) | ((px64 & 0x000000FF000000FFULL) << 16);
+			}
+			if ((needed & 4u) != 0) {
+				uint32_t* p32 = (uint32_t*)pumpBuf.data();
+				size_t lastIdx = (needed >> 2) - 1;
+				uint32_t px = p32[lastIdx];
+				p32[lastIdx] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
 			}
 		}
 
@@ -720,7 +744,10 @@ struct PlayerSlot {
 						uint32_t w = sess->NaturalVideoWidth;
 						uint32_t h = sess->NaturalVideoHeight;
 						if (w == 0 || h == 0) { w = 1280; h = 720; }
-						ClampVideoDims(w, h);
+						const int concurrentOthers = hxvlc_uwp_native::g_activeVideoCount.load(std::memory_order_relaxed);
+						self->maxClampW = (concurrentOthers >= 2) ? 960u : 1280u;
+						self->maxClampH = (concurrentOthers >= 2) ? 540u : 720u;
+						ClampVideoDims(w, h, self->maxClampW, self->maxClampH);
 						self->EnsureSurfacesLocked(w, h);
 						self->durationMs = sess->NaturalDuration.Duration / 10000LL;
 						sess->PlaybackRate = self->rate;
@@ -735,11 +762,15 @@ struct PlayerSlot {
 						self->prewarmStartTick = GetTickCount64();
 						self->isOpened = true;
 						self->openedPending = true;
+						self->UpdateActiveCountLocked();
 						if (self->wantPlay && !self->paused) {
 							self->prewarmPending = false;
+							sender->AutoPlay = true;
+							sender->Volume = self->volume;
 							sender->Play();
 						} else {
 							self->prewarmPending = true;
+							sender->AutoPlay = false;
 							sender->Volume = 0.0;
 							sender->Play();
 						}
@@ -779,6 +810,7 @@ struct PlayerSlot {
 				if (!self->closing) {
 					self->wantPlay = false;
 					self->endedPending = true;
+					self->UpdateActiveCountLocked();
 				}
 				LeaveCriticalSection(&self->cs);
 			});
@@ -792,6 +824,7 @@ struct PlayerSlot {
 				if (!self->closing) {
 					self->wantPlay = false;
 					self->failedPending = true;
+					self->UpdateActiveCountLocked();
 				}
 				LeaveCriticalSection(&self->cs);
 			});
@@ -857,6 +890,7 @@ static void DestroySlot(int id)
 	EnterCriticalSection(&slot->cs);
 	slot->closing = true;
 	slot->wantPlay = false;
+	slot->UpdateActiveCountLocked();
 	slot->cmdQueue.clear();
 	mp = slot->player;
 	slot->player = nullptr;
@@ -954,7 +988,10 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	}
 	gen = ++slot->loadGeneration;
 	slot->isOpened = false;
-	slot->prewarmPending = true;
+	slot->maxClampW = 1280u;
+	slot->maxClampH = 720u;
+	slot->prewarmPending = !(slot->wantPlay && !slot->paused);
+	slot->UpdateActiveCountLocked();
 	slot->prewarmStartTick = 0;
 	slot->hasPendingSeek = false;
 	slot->loopEnabled = loop;
@@ -1104,10 +1141,13 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 		if (!self->closing && self->player != nullptr && self->loadGeneration == gen) {
 			if (mediaSrc != nullptr) {
 				try {
+					const bool immediatePlay = (self->wantPlay && !self->paused);
+					self->prewarmPending = !immediatePlay;
+					self->player->AutoPlay = immediatePlay;
 					self->player->IsLoopingEnabled = loop;
-					self->player->Volume = self->volume;
+					self->player->Volume = immediatePlay ? self->volume : 0.0;
 					self->player->Source = mediaSrc;
-					if (self->wantPlay && !self->paused) {
+					if (immediatePlay) {
 						self->player->Play();
 					}
 				} catch (...) {
@@ -1137,7 +1177,10 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	}
 	gen = ++slot->loadGeneration;
 	slot->isOpened = false;
-	slot->prewarmPending = true;
+	slot->maxClampW = 1280u;
+	slot->maxClampH = 720u;
+	slot->prewarmPending = !(slot->wantPlay && !slot->paused);
+	slot->UpdateActiveCountLocked();
 	slot->prewarmStartTick = 0;
 	slot->hasPendingSeek = false;
 	slot->loopEnabled = loop;
@@ -1184,10 +1227,13 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 		if (!self->closing && self->player != nullptr && self->loadGeneration == gen) {
 			if (mediaSrc != nullptr) {
 				try {
+					const bool immediatePlay = (self->wantPlay && !self->paused);
+					self->prewarmPending = !immediatePlay;
+					self->player->AutoPlay = immediatePlay;
 					self->player->IsLoopingEnabled = loop;
-					self->player->Volume = self->volume;
+					self->player->Volume = immediatePlay ? self->volume : 0.0;
 					self->player->Source = mediaSrc;
-					if (self->wantPlay && !self->paused) self->player->Play();
+					if (immediatePlay) self->player->Play();
 				} catch (...) { self->failedPending = true; }
 			} else {
 				self->failedPending = true;
@@ -1241,9 +1287,12 @@ class UWPVideoBackend
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
+		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_PLAY, 0, 0.0);
+		} else if (!slot->closing && slot->player != nullptr) {
+			try { slot->player->AutoPlay = true; } catch (...) {}
 		}
 		LeaveCriticalSection(&slot->cs);
 		return true;
@@ -1259,6 +1308,7 @@ class UWPVideoBackend
 		EnterCriticalSection(&slot->cs);
 		slot->StartPumpLocked(slot);
 		slot->paused = true;
+		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			if (slot->prewarmPending && slot->stageWriteSeq == 0) {
 				slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, 0.0);
@@ -1279,9 +1329,12 @@ class UWPVideoBackend
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
+		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_PLAY, 0, 0.0);
+		} else if (!slot->closing && slot->player != nullptr) {
+			try { slot->player->AutoPlay = true; } catch (...) {}
 		}
 		LeaveCriticalSection(&slot->cs);
 	')
@@ -1296,6 +1349,7 @@ class UWPVideoBackend
 		slot->paused = false;
 		slot->cachedPosMs = 0;
 		slot->hasPendingSeek = false;
+		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_STOP, 0, 0.0);
 		}
@@ -1415,12 +1469,19 @@ class UWPVideoBackend
 				uint8_t* dst = (uint8_t*)(outBytes->GetBase());
 				const uint8_t* src = slot->pixelBuf[idx].data();
 				if (slot->bufSwapRB[idx] != swapRB) {
-					const uint32_t* src32 = (const uint32_t*)src;
-					uint32_t* dst32 = (uint32_t*)dst;
-					size_t count = needed >> 2;
-					for (size_t i = 0; i < count; ++i) {
-						uint32_t px = src32[i];
-						dst32[i] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+					const uint64_t* src64 = (const uint64_t*)src;
+					uint64_t* dst64 = (uint64_t*)dst;
+					size_t qwords = needed >> 3;
+					for (size_t i = 0; i < qwords; ++i) {
+						uint64_t px64 = src64[i];
+						dst64[i] = (px64 & 0xFF00FF00FF00FF00ULL) | ((px64 & 0x00FF000000FF0000ULL) >> 16) | ((px64 & 0x000000FF000000FFULL) << 16);
+					}
+					if ((needed & 4u) != 0) {
+						const uint32_t* src32 = (const uint32_t*)src;
+						uint32_t* dst32 = (uint32_t*)dst;
+						size_t lastIdx = (needed >> 2) - 1;
+						uint32_t px = src32[lastIdx];
+						dst32[lastIdx] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
 					}
 				} else {
 					memcpy(dst, src, needed);

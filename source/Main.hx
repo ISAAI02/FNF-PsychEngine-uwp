@@ -168,6 +168,10 @@ class Main extends Sprite
 		#end
 		addChild(new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end game.initialState, game.framerate, game.framerate, game.skipSplash, game.startFullscreen));
 
+		#if winrt
+		setupFullscreenStartupSplash();
+		#end
+
 		fpsVar = new FPSCounter(#if winrt 28, 20 #else 10, 3 #end, 0xFFFFFF);
 		addChild(fpsVar);
 		Lib.current.stage.align = "tl";
@@ -254,4 +258,90 @@ class Main extends Sprite
 		if (Controls.instance.justReleased('fullscreen'))
 			FlxG.fullscreen = !FlxG.fullscreen;
 	}
+
+	#if winrt
+	var _startupSplash:openfl.display.Bitmap = null;
+	var _startupSplashStart:Float = 0;
+
+	function setupFullscreenStartupSplash():Void
+	{
+		try
+		{
+			var bmd = openfl.utils.Assets.getBitmapData('assets/embed/images/superHeroSplash.png', false);
+			if (bmd == null)
+				return;
+
+			_startupSplash = new openfl.display.Bitmap(bmd, AUTO, true);
+			_startupSplashStart = haxe.Timer.stamp();
+			addChild(_startupSplash);
+			layoutFullscreenStartupSplash();
+
+			if (Lib.current != null && Lib.current.stage != null)
+			{
+				Lib.current.stage.addEventListener(Event.RESIZE, onStartupSplashResize);
+				Lib.current.stage.addEventListener(Event.ENTER_FRAME, onStartupSplashFrame);
+			}
+		}
+		catch (e:Dynamic) {}
+	}
+
+	function layoutFullscreenStartupSplash():Void
+	{
+		if (_startupSplash == null || _startupSplash.bitmapData == null)
+			return;
+		var sw:Float = (Lib.current != null && Lib.current.stage != null && Lib.current.stage.stageWidth > 0) ? Lib.current.stage.stageWidth : 1280.0;
+		var sh:Float = (Lib.current != null && Lib.current.stage != null && Lib.current.stage.stageHeight > 0) ? Lib.current.stage.stageHeight : 720.0;
+		var bw:Float = _startupSplash.bitmapData.width;
+		var bh:Float = _startupSplash.bitmapData.height;
+		if (bw <= 0 || bh <= 0)
+			return;
+
+		var scale:Float = Math.max(sw / bw, sh / bh);
+		_startupSplash.scaleX = scale;
+		_startupSplash.scaleY = scale;
+		_startupSplash.x = (sw - (bw * scale)) * 0.5;
+		_startupSplash.y = (sh - (bh * scale)) * 0.5;
+	}
+
+	function onStartupSplashResize(_:Event):Void
+	{
+		layoutFullscreenStartupSplash();
+	}
+
+	function onStartupSplashFrame(_:Event):Void
+	{
+		if (_startupSplash == null)
+		{
+			if (Lib.current != null && Lib.current.stage != null)
+			{
+				Lib.current.stage.removeEventListener(Event.RESIZE, onStartupSplashResize);
+				Lib.current.stage.removeEventListener(Event.ENTER_FRAME, onStartupSplashFrame);
+			}
+			return;
+		}
+
+		layoutFullscreenStartupSplash();
+		final age:Float = haxe.Timer.stamp() - _startupSplashStart;
+		if (age < 1.35)
+			return;
+
+		final fadeT:Float = (age - 1.35) / 0.45;
+		if (fadeT < 1.0)
+		{
+			_startupSplash.alpha = 1.0 - fadeT;
+			return;
+		}
+
+		if (Lib.current != null && Lib.current.stage != null)
+		{
+			Lib.current.stage.removeEventListener(Event.RESIZE, onStartupSplashResize);
+			Lib.current.stage.removeEventListener(Event.ENTER_FRAME, onStartupSplashFrame);
+		}
+		if (_startupSplash.parent != null)
+			_startupSplash.parent.removeChild(_startupSplash);
+		if (_startupSplash.bitmapData != null)
+			_startupSplash.bitmapData.dispose();
+		_startupSplash = null;
+	}
+	#end
 }

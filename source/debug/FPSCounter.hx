@@ -140,8 +140,29 @@ class FPSCounter extends TextField
 	private override function __enterFrame(deltaTime:Float):Void
 	{
 		#if winrt
+		if (FlxG.fixedTimestep)
+			FlxG.fixedTimestep = false;
 		if (FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.frameRate != ClientPrefs.data.framerate)
 			ClientPrefs.applyFramerate();
+
+		final now:Float = haxe.Timer.stamp() * 1000;
+		times.push(now);
+		while (times.length > 0 && times[0] < now - 1000)
+			times.shift();
+		if (deltaTimeout < 50)
+		{
+			deltaTimeout += deltaTime;
+			return;
+		}
+
+		currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
+		if (ClientPrefs.data.framerate == 120 && currentFPS >= 118)
+			currentFPS = 120;
+		else if (ClientPrefs.data.framerate == 60 && currentFPS == 59)
+			currentFPS = 60;
+		deltaTimeout = 0.0;
+		updateText();
+		return;
 		#end
 		if (ClientPrefs.data.fpsRework)
 		{

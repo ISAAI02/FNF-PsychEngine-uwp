@@ -4,9 +4,10 @@
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 uap10 mp rescap">
+  IgnorableNamespaces="uap uap3 uap5 uap10 mp rescap">
 
   <Identity
     Name="ShadowMario.PsychEngineUWP"
@@ -40,7 +41,7 @@
         Square150x150Logo="assetspkg\Square150x150Logo.png"
         Square44x44Logo="assetspkg\Square44x44Logo.png"
         Description="Friday Night Funkin' - Psych Engine 1.0.4 UWP Edition for Xbox Series X|S and Windows"
-        BackgroundColor="#1B1554">
+        BackgroundColor="#160B26">
         <uap:DefaultTile
           Wide310x150Logo="assetspkg\Wide310x150Logo.png"
           Square71x71Logo="assetspkg\Square71x71Logo.png"
@@ -51,7 +52,7 @@
             <uap:ShowOn Tile="square310x310Logo" />
           </uap:ShowNameOnTiles>
         </uap:DefaultTile>
-        <uap:SplashScreen Image="assetspkg\SplashScreen.png" BackgroundColor="#1B1554" />
+        <uap:SplashScreen Image="assetspkg\SplashScreen.png" BackgroundColor="#160B26" uap5:Optional="true" />
         <uap:InitialRotationPreference>
           <uap:Rotation Preference="landscape" />
           <uap:Rotation Preference="landscapeFlipped" />

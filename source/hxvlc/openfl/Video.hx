@@ -1082,7 +1082,40 @@ class Video extends Bitmap
 	private var frameTypedArray:Null<UInt8Array> = null;
 
 	@:noCompletion
+	private static var uwpBytesPool:Array<Bytes> = [];
+
+	@:noCompletion
+	private static function acquireUwpBytes(byteLength:Int):Bytes
+	{
+		for (i in 0...uwpBytesPool.length)
+		{
+			final b:Bytes = uwpBytesPool[i];
+			if (b != null && b.length == byteLength)
+			{
+				uwpBytesPool.splice(i, 1);
+				return b;
+			}
+		}
+		return Bytes.alloc(byteLength);
+	}
+
+	@:noCompletion
+	private static function releaseUwpBytes(b:Null<Bytes>):Void
+	{
+		if (b != null && uwpBytesPool.length < 6)
+		{
+			uwpBytesPool.push(b);
+		}
+	}
+
+	@:noCompletion
 	private var lastReportedTimeMs:Int = -1;
+
+	public var prevBitmapData:Null<BitmapData> = null;
+	public var hasPrevFrame:Bool = false;
+	public var hasUploadedFrame:Bool = false;
+	public var lastFrameStamp:Float = 0.0;
+	public var frameIntervalSec:Float = 1.0 / 24.0;
 
 	public function new(?instance:Dynamic, smoothing:Bool = true):Void
 	{
@@ -1285,8 +1318,20 @@ class Video extends Bitmap
 			uwpId = 0;
 		}
 
+		if (frameBufferBytes != null)
+		{
+			releaseUwpBytes(frameBufferBytes);
+		}
 		frameTypedArray = null;
 		frameBufferBytes = null;
+		hasPrevFrame = false;
+		hasUploadedFrame = false;
+
+		if (prevBitmapData != null)
+		{
+			prevBitmapData.dispose();
+			prevBitmapData = null;
+		}
 
 		if (bitmapData != null)
 			bitmapData.dispose();
@@ -1309,6 +1354,15 @@ class Video extends Bitmap
 		{
 			if (bitmapData != null)
 				bitmapData.dispose();
+			if (prevBitmapData != null)
+			{
+				prevBitmapData.dispose();
+				prevBitmapData = null;
+			}
+			hasPrevFrame = false;
+			hasUploadedFrame = false;
+			lastFrameStamp = haxe.Timer.stamp();
+			frameIntervalSec = 1.0 / 24.0;
 
 			bitmapData = new BitmapData(0, 0, true, 0);
 			bitmapData.rect.setTo(0, 0, width, height);
@@ -1317,7 +1371,14 @@ class Video extends Bitmap
 			bitmapData.__resize(width, height);
 			bitmapData.__isValid = true;
 
-			frameBufferBytes = Bytes.alloc(width * height * 4);
+			final byteLen:Int = width * height * 4;
+			if (frameBufferBytes != null && frameBufferBytes.length != byteLen)
+			{
+				releaseUwpBytes(frameBufferBytes);
+				frameBufferBytes = null;
+			}
+			if (frameBufferBytes == null)
+				frameBufferBytes = acquireUwpBytes(byteLen);
 			frameTypedArray = UInt8Array.fromBytes(frameBufferBytes);
 			UWPVideoBackend.setSwapRB(uwpId, TextureBase.__supportsBGRA == false);
 			cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
@@ -1363,7 +1424,47 @@ class Video extends Bitmap
 			final swapRB:Bool = (TextureBase.__supportsBGRA == false);
 			if (UWPVideoBackend.copyFrame(uwpId, frameBufferBytes.getData(), swapRB))
 			{
+				final nowStamp:Float = haxe.Timer.stamp();
+				final useSmooth:Bool = (backend.ClientPrefs.data != null && backend.ClientPrefs.data.videoSmoothMotion && backend.ClientPrefs.data.shaders);
+				if (useSmooth && hasUploadedFrame && Lib.current?.stage?.context3D != null)
+				{
+					final bw:Int = bitmapData.width;
+					final bh:Int = bitmapData.height;
+					if (prevBitmapData == null || prevBitmapData.width != bw || prevBitmapData.height != bh || prevBitmapData.__texture == null)
+					{
+						if (prevBitmapData != null)
+							prevBitmapData.dispose();
+						prevBitmapData = new BitmapData(0, 0, true, 0);
+						prevBitmapData.rect.setTo(0, 0, bw, bh);
+						prevBitmapData.__texture = new Texture(Lib.current.stage.context3D, bw, bh);
+						prevBitmapData.__textureContext = prevBitmapData.__texture.__textureContext;
+						prevBitmapData.__resize(bw, bh);
+						prevBitmapData.__isValid = true;
+					}
+					final oldCurrTex = bitmapData.__texture;
+					bitmapData.__texture = prevBitmapData.__texture;
+					bitmapData.__textureContext = bitmapData.__texture.__textureContext;
+					prevBitmapData.__texture = oldCurrTex;
+					prevBitmapData.__textureContext = prevBitmapData.__texture.__textureContext;
+
+					final dt:Float = nowStamp - lastFrameStamp;
+					if (dt > 0.008 && dt < 0.12)
+					{
+						final clampedDt:Float = Math.max(0.015, Math.min(0.085, dt));
+						frameIntervalSec = (frameIntervalSec * 0.7) + (clampedDt * 0.3);
+					}
+					hasPrevFrame = true;
+				}
+				else if (!useSmooth && prevBitmapData != null)
+				{
+					hasPrevFrame = false;
+					prevBitmapData.dispose();
+					prevBitmapData = null;
+				}
+
+				lastFrameStamp = nowStamp;
 				cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
+				hasUploadedFrame = true;
 				__setRenderDirty();
 
 				final curMs:Int = UWPVideoBackend.getTimeMs(uwpId);

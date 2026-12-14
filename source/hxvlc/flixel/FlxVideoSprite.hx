@@ -5,6 +5,7 @@ import flixel.FlxG;
 import flixel.FlxSprite;
 import flixel.graphics.FlxGraphic;
 import flixel.util.FlxColor;
+import shaders.VideoSmoothMotionShader;
 
 import openfl.display.BitmapData;
 
@@ -12,6 +13,7 @@ class FlxVideoSprite extends FlxSprite
 {
 	public var bitmap:Null<FlxInternalVideo>;
 	public var autoVolumeHandle:Bool = true;
+	@:noCompletion private var smoothShader:Null<VideoSmoothMotionShader> = null;
 
 	public function new(?x:Float = 0, ?y:Float = 0):Void
 	{
@@ -90,8 +92,45 @@ class FlxVideoSprite extends FlxSprite
 			bitmap.togglePaused();
 	}
 
+	public override function update(elapsed:Float):Void
+	{
+		updateSmoothMotionShader();
+		super.update(elapsed);
+	}
+
+	@:noCompletion
+	private function updateSmoothMotionShader():Void
+	{
+		final wantSmooth:Bool = (bitmap != null && bitmap.bitmapData != null && backend.ClientPrefs.data != null && backend.ClientPrefs.data.videoSmoothMotion && backend.ClientPrefs.data.shaders);
+		if (wantSmooth)
+		{
+			if (this.shader != null && this.shader != smoothShader)
+				return;
+			if (smoothShader == null)
+				smoothShader = new VideoSmoothMotionShader();
+			if (this.shader != smoothShader)
+				this.shader = smoothShader;
+
+			var blend:Float = 1.0;
+			if (bitmap.hasPrevFrame && bitmap.prevBitmapData != null && bitmap.isPlaying && bitmap.frameIntervalSec > 0.001)
+			{
+				blend = (haxe.Timer.stamp() - bitmap.lastFrameStamp) / bitmap.frameIntervalSec;
+				if (blend < 0.0) blend = 0.0;
+				else if (blend > 1.0) blend = 1.0;
+			}
+			smoothShader.setFrameState(blend, bitmap.hasPrevFrame ? bitmap.prevBitmapData : bitmap.bitmapData, bitmap.bitmapData.width, bitmap.bitmapData.height);
+		}
+		else if (this.shader != null && this.shader == smoothShader)
+		{
+			this.shader = null;
+		}
+	}
+
 	public override function destroy():Void
 	{
+		if (this.shader == smoothShader)
+			this.shader = null;
+		smoothShader = null;
 		super.destroy();
 
 		if (bitmap != null)
