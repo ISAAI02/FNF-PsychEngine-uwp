@@ -313,7 +313,6 @@ struct PlayerSlot {
 	bool endedPending = false;
 	bool failedPending = false;
 	bool hasNewFrame = false;
-	bool expandLimitedRange = false;
 	double rate = 1.0;
 	double volume = 1.0;
 
@@ -426,7 +425,6 @@ struct PlayerSlot {
 		videoH = h;
 		videoWAtomic.store(w, std::memory_order_release);
 		videoHAtomic.store(h, std::memory_order_release);
-		expandLimitedRange = g_isXboxConsole;
 		size_t byteCount = (size_t)w * (size_t)h * 4u;
 		hasNewFrameAtomic.store(false, std::memory_order_release);
 		EnterCriticalSection(&bufLock);
@@ -582,33 +580,10 @@ struct PlayerSlot {
 		bool mappedOk = false;
 		if (isMapped) {
 			if (!closing && mapped.pData != nullptr) {
-
-				const size_t pixels = needed >> 2;
-				if (expandLimitedRange && pixels > 0) {
-					size_t strideY = (capH >= 24u) ? (size_t)(capH / 24u) : 1u;
-					size_t strideX = (capW >= 24u) ? (size_t)(capW / 24u) : 1u;
-					size_t sampled = 0;
-					size_t deepBlack = 0;
-					const uint8_t* pBase = (const uint8_t*)mapped.pData;
-					for (uint32_t y = 0; y < capH; y += (uint32_t)strideY) {
-						const uint32_t* row32 = (const uint32_t*)(pBase + (size_t)y * mapped.RowPitch);
-						for (uint32_t x = 0; x < capW; x += (uint32_t)strideX) {
-							uint32_t px = row32[x];
-							if ((px & 0xFFu) < 10u && ((px >> 8) & 0xFFu) < 10u && ((px >> 16) & 0xFFu) < 10u) {
-								++deepBlack;
-							}
-							++sampled;
-						}
-					}
-					if (sampled >= 64u && (deepBlack * 50u) >= sampled) {
-						expandLimitedRange = false;
-					}
-				}
-
 				const uint32_t rowBytes = capW * 4u;
 				const uint8_t* srcBase = (const uint8_t*)mapped.pData;
 				uint8_t* dstBase = pumpBuf.data();
-				if (expandLimitedRange) {
+				if (g_isXboxConsole) {
 					const uint8_t* lut = g_studioToFullLut;
 					for (uint32_t y = 0; y < capH; ++y) {
 						const uint32_t* s32 = (const uint32_t*)(srcBase + (size_t)y * mapped.RowPitch);
