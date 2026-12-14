@@ -149,6 +149,14 @@ class MobileFunctions
 
 		Lua_helper.add_callback(lua, "getHapticsIntensity", () -> ClientPrefs.data.hapticsIntensity);
 
+		Lua_helper.add_callback(lua, "setGripVibrationIntensity", (?intensity:Null<Float>) ->
+		{
+			if (intensity != null)
+				ClientPrefs.data.gripVibrationIntensity = FlxMath.bound(intensity, 0.0, 1.0);
+		});
+
+		Lua_helper.add_callback(lua, "getGripVibrationIntensity", () -> ClientPrefs.data.gripVibrationIntensity);
+
 		Lua_helper.add_callback(lua, "addTouchPad", (DPadMode:String, ActionMode:String, ?addToCustomSubstate:Bool = false, ?posAtCustomSubstate:Int = -1) ->
 		{
 			PlayState.instance.makeLuaTouchPad(DPadMode, ActionMode);

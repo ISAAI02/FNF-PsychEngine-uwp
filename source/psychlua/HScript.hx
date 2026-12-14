@@ -430,6 +430,11 @@ class HScript extends Iris
 				ClientPrefs.data.hapticsIntensity = FlxMath.bound(intensity, 0.0, 1.0);
 		});
 		set('getHapticsIntensity', () -> ClientPrefs.data.hapticsIntensity);
+		set('setGripVibrationIntensity', function(?intensity:Null<Float>) {
+			if (intensity != null)
+				ClientPrefs.data.gripVibrationIntensity = FlxMath.bound(intensity, 0.0, 1.0);
+		});
+		set('getGripVibrationIntensity', () -> ClientPrefs.data.gripVibrationIntensity);
 
 		set('buildTarget', LuaUtils.getBuildTarget());
 		set('customSubstate', CustomSubstate.instance);

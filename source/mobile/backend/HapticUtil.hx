@@ -235,13 +235,10 @@ static void TriggerTriggerVibration(double periodSec, double durationSec, double
 	if (amp <= 0.001 || durationSec <= 0.0) {
 		return;
 	}
-	if ((durationSec * 1000.0) < 9.0) {
-		amp *= 0.85;
-	}
-	const double trigAmp = Clamp01(amp * (0.75 + 0.25 * sharp));
+	const double trigAmp = Clamp01(amp * (0.90 + 0.15 * sharp));
 
 	EnterCriticalSection(&g_cs);
-	ConfigureChannelLocked(g_trigChan, periodSec, durationSec, trigAmp, trigAmp, 22, 28);
+	ConfigureChannelLocked(g_trigChan, periodSec, durationSec, trigAmp, trigAmp, 28, 34);
 	g_cmdSeq++;
 	LeaveCriticalSection(&g_cs);
 	WakeConditionVariable(&g_cv);
@@ -257,7 +254,7 @@ static void TriggerGripVibration(double periodSec, double durationSec, double am
 		return;
 	}
 	const double leftMotor = Clamp01(amp);
-	const double rightMotor = Clamp01(amp * (0.75 + 0.25 * sharp));
+	const double rightMotor = Clamp01(amp * (0.85 + 0.15 * sharp));
 
 	EnterCriticalSection(&g_cs);
 	ConfigureChannelLocked(g_gripChan, periodSec, durationSec, leftMotor, rightMotor, 28, 32);
@@ -395,7 +392,7 @@ class HapticUtil
 		if (!_initialized)
 			init();
 
-		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 1.0;
+		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 0.75;
 		if (ignoreModeFilter && rawIntensity <= 0.0)
 			rawIntensity = 1.0;
 
@@ -456,7 +453,7 @@ class HapticUtil
 	{
 		if (_queuedNoteHits > 0)
 		{
-			var stackedAmplitude:Float = FlxMath.bound(DEFAULT_NOTE_HIT_AMPLITUDE * 2.5 * _queuedNoteHits, 0.0, MAX_VIBRATION_AMPLITUDE);
+			var stackedAmplitude:Float = FlxMath.bound(0.85 + 0.15 * (_queuedNoteHits - 1), 0.0, MAX_VIBRATION_AMPLITUDE);
 			_queuedNoteHits = 0;
 			_holdTimer = 0.035;
 			vibrate(0.0, DEFAULT_NOTE_HIT_DURATION, stackedAmplitude, DEFAULT_NOTE_HIT_SHARPNESS, true);
@@ -467,7 +464,7 @@ class HapticUtil
 			if (_holdTimer <= 0.0)
 			{
 				_holdTimer = 0.04;
-				vibrate(0.0, 0.008, 0.2, 0.4, true);
+				vibrate(0.0, 0.015, 0.42, 0.65, true);
 			}
 		}
 		else
@@ -487,25 +484,25 @@ class HapticUtil
 
 	public static inline function vibrateMiss():Void
 	{
-		vibrate(0.0, 0.045, 0.45, 0.2, false);
+		vibrate(0.0, 0.06, 0.75, 0.45, false);
 	}
 
 	public static inline function vibrateCountdown(isGo:Bool):Void
 	{
 		if (isGo)
-			vibrate(0.0, 0.08, 0.75, 0.8, false);
+			vibrate(0.0, 0.09, 0.95, 0.9, false);
 		else
-			vibrate(0.0, 0.03, 0.35, 0.6, false);
+			vibrate(0.0, 0.04, 0.55, 0.75, false);
 	}
 
 	public static inline function vibrateMenuTick():Void
 	{
-		vibrate(0.0, 0.008, 0.2, 0.8, false);
+		vibrate(0.0, 0.012, 0.38, 0.85, false);
 	}
 
 	public static inline function vibrateMenuConfirm():Void
 	{
-		vibrate(0.0, 0.025, 0.5, 0.85, false);
+		vibrate(0.0, 0.035, 0.72, 0.9, false);
 	}
 
 	/**
@@ -521,7 +518,7 @@ class HapticUtil
 		if (!_initialized)
 			init();
 
-		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 1.0;
+		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.gripVibrationIntensity : 0.8;
 		if (forceMinIntensity && rawIntensity <= 0.0)
 			rawIntensity = 1.0;
 
@@ -539,7 +536,7 @@ class HapticUtil
 
 	public static inline function vibrateGameOver(forceWhenEnabled:Bool = false):Void
 	{
-		vibrateGrip(DEFAULT_VIBRATION_PERIOD, DEFAULT_VIBRATION_DURATION, 0.85, 0.35, forceWhenEnabled, forceWhenEnabled);
+		vibrateGrip(DEFAULT_VIBRATION_PERIOD, DEFAULT_VIBRATION_DURATION, 1.0, 0.5, forceWhenEnabled, forceWhenEnabled);
 	}
 
 	/**
@@ -571,7 +568,7 @@ class HapticUtil
 		if (perMs > 0.0 && perMs < 5.0 && Math.floor(perMs) != perMs)
 			perMs *= 1000.0;
 
-		var amp:Float = (amplitude != null) ? FlxMath.bound(amplitude, 0.0, 1.0) : 0.85;
+		var amp:Float = (amplitude != null) ? FlxMath.bound(amplitude, 0.0, 1.0) : 1.0;
 
 		#if winrt
 		vibrateGrip(perMs / 1000.0, durMs / 1000.0, amp, 0.5, true, false);

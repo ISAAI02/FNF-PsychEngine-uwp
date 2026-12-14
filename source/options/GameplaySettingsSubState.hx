@@ -63,19 +63,31 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 			'hapticsMode',
 			STRING,
 			['All', 'Notes Only', 'None']);
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.06, 0.65, 0.8, true);
+		option.onChange = () -> HapticUtil.vibrate(0.0, 0.07, 0.9, 1.0, true);
 		addOption(option);
 
-		var option:Option = new Option('Haptics Intensity',
-			'Adjusts the intensity of controller / device vibration effects (from 0.0 to 1.0).',
+		var option:Option = new Option('Trigger Haptics Intensity',
+			'Adjusts LT/RT trigger vibration strength (0.0 = off, 1.0 = max; default 0.75).',
 			'hapticsIntensity',
 			FLOAT);
-		option.scrollSpeed = 0.8;
+		option.scrollSpeed = 0.6;
 		option.minValue = 0.0;
 		option.maxValue = 1.0;
-		option.changeValue = 0.1;
-		option.decimals = 1;
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.06, 0.75, 0.8, true);
+		option.changeValue = 0.05;
+		option.decimals = 2;
+		option.onChange = () -> HapticUtil.vibrate(0.0, 0.08, 1.0, 1.0, true);
+		addOption(option);
+
+		var option:Option = new Option('Back Motors Intensity',
+			'Adjusts the bottom/back grip motor vibration strength for vibrate() & Game Over (0.0 = off, 1.0 = max; default 0.80).',
+			'gripVibrationIntensity',
+			FLOAT);
+		option.scrollSpeed = 0.6;
+		option.minValue = 0.0;
+		option.maxValue = 1.0;
+		option.changeValue = 0.05;
+		option.decimals = 2;
+		option.onChange = () -> HapticUtil.vibrateGrip(0.0, 0.09, 1.0, 0.5, true, false);
 		addOption(option);
 
 		var option:Option = new Option('Sustains as One Note',
