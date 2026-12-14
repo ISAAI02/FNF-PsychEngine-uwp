@@ -22,7 +22,6 @@ import states.TitleState;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 1.0;
 	public var fps120:Bool = false;
-	public var videoSmoothMotion:Bool = false;
 	public var fpsRework:Bool = false;
 	
 	public var downScroll:Bool = false;

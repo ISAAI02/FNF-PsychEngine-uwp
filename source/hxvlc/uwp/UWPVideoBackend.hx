@@ -47,6 +47,8 @@ static CRITICAL_SECTION g_poolLock;
 static int g_nextId = 1;
 static volatile LONG g_replenishRunning = 0;
 static std::atomic<int> g_activeVideoCount{0};
+static bool g_isXboxConsole = false;
+static uint8_t g_studioToFullLut[256];
 
 struct WarmPlayerItem {
 	Windows::Media::Playback::MediaPlayer^ player = nullptr;
@@ -58,6 +60,21 @@ static BOOL CALLBACK InitLocksCallback(PINIT_ONCE, PVOID, PVOID*)
 	InitializeCriticalSection(&g_d3dLock);
 	InitializeCriticalSection(&g_mapLock);
 	InitializeCriticalSection(&g_poolLock);
+	for (int i = 0; i < 256; ++i) {
+		int v = ((i - 16) * 255 + 109) / 219;
+		if (v < 0) v = 0;
+		if (v > 255) v = 255;
+		g_studioToFullLut[i] = (uint8_t)v;
+	}
+	try {
+		auto vi = Windows::System::Profile::AnalyticsInfo::VersionInfo;
+		if (vi != nullptr && vi->DeviceFamily != nullptr) {
+			std::wstring fam = vi->DeviceFamily->Data();
+			if (fam == L"Windows.Xbox") {
+				g_isXboxConsole = true;
+			}
+		}
+	} catch (...) {}
 	return TRUE;
 }
 
@@ -286,6 +303,7 @@ struct PlayerSlot {
 	bool endedPending = false;
 	bool failedPending = false;
 	bool hasNewFrame = false;
+	bool expandLimitedRange = false;
 	double rate = 1.0;
 	double volume = 1.0;
 
@@ -392,6 +410,7 @@ struct PlayerSlot {
 
 		videoW = w;
 		videoH = h;
+		expandLimitedRange = g_isXboxConsole;
 		size_t byteCount = (size_t)w * (size_t)h * 4u;
 		hasNewFrameAtomic.store(false, std::memory_order_release);
 		EnterCriticalSection(&bufLock);
@@ -553,33 +572,73 @@ struct PlayerSlot {
 		if (!mappedOk) return;
 
 		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
-		uint64_t* p64 = (uint64_t*)pumpBuf.data();
-		size_t qwords = needed >> 3;
-		if (swapNow) {
-			for (size_t i = 0; i < qwords; ++i) {
-				uint64_t px64 = p64[i];
-				p64[i] = 0xFF000000FF000000ULL
-					| (px64 & 0x0000FF000000FF00ULL)
-					| ((px64 & 0x00FF000000FF0000ULL) >> 16)
-					| ((px64 & 0x000000FF000000FFULL) << 16);
+		size_t pixels = needed >> 2;
+		if (expandLimitedRange && pixels > 0) {
+			uint32_t* p32 = (uint32_t*)pumpBuf.data();
+			size_t step = (pixels >= 512u) ? (pixels >> 9) : 1u;
+			size_t sampled = 0;
+			size_t deepBlack = 0;
+			for (size_t i = 0; i < pixels; i += step) {
+				uint32_t px = p32[i];
+				if ((px & 0xFFu) < 10u && ((px >> 8) & 0xFFu) < 10u && ((px >> 16) & 0xFFu) < 10u) {
+					++deepBlack;
+				}
+				++sampled;
 			}
-			if ((needed & 4u) != 0) {
-				uint32_t* p32 = (uint32_t*)pumpBuf.data();
-				size_t lastIdx = (needed >> 2) - 1;
-				uint32_t px = p32[lastIdx];
-				p32[lastIdx] = 0xFF000000u
-					| (px & 0x0000FF00u)
-					| ((px & 0x00FF0000u) >> 16)
-					| ((px & 0x000000FFu) << 16);
+			if (sampled >= 64u && (deepBlack * 50u) >= sampled) {
+				expandLimitedRange = false;
+			}
+		}
+
+		if (expandLimitedRange) {
+			const uint8_t* lut = g_studioToFullLut;
+			uint32_t* p32 = (uint32_t*)pumpBuf.data();
+			if (swapNow) {
+				for (size_t i = 0; i < pixels; ++i) {
+					uint32_t px = p32[i];
+					uint32_t b = lut[px & 0xFFu];
+					uint32_t g = lut[(px >> 8) & 0xFFu];
+					uint32_t r = lut[(px >> 16) & 0xFFu];
+					p32[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+				}
+			} else {
+				for (size_t i = 0; i < pixels; ++i) {
+					uint32_t px = p32[i];
+					uint32_t b = lut[px & 0xFFu];
+					uint32_t g = lut[(px >> 8) & 0xFFu];
+					uint32_t r = lut[(px >> 16) & 0xFFu];
+					p32[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
+				}
 			}
 		} else {
-			for (size_t i = 0; i < qwords; ++i) {
-				p64[i] |= 0xFF000000FF000000ULL;
-			}
-			if ((needed & 4u) != 0) {
-				uint32_t* p32 = (uint32_t*)pumpBuf.data();
-				size_t lastIdx = (needed >> 2) - 1;
-				p32[lastIdx] |= 0xFF000000u;
+			uint64_t* p64 = (uint64_t*)pumpBuf.data();
+			size_t qwords = needed >> 3;
+			if (swapNow) {
+				for (size_t i = 0; i < qwords; ++i) {
+					uint64_t px64 = p64[i];
+					p64[i] = 0xFF000000FF000000ULL
+						| (px64 & 0x0000FF000000FF00ULL)
+						| ((px64 & 0x00FF000000FF0000ULL) >> 16)
+						| ((px64 & 0x000000FF000000FFULL) << 16);
+				}
+				if ((needed & 4u) != 0) {
+					uint32_t* p32 = (uint32_t*)pumpBuf.data();
+					size_t lastIdx = pixels - 1;
+					uint32_t px = p32[lastIdx];
+					p32[lastIdx] = 0xFF000000u
+						| (px & 0x0000FF00u)
+						| ((px & 0x00FF0000u) >> 16)
+						| ((px & 0x000000FFu) << 16);
+				}
+			} else {
+				for (size_t i = 0; i < qwords; ++i) {
+					p64[i] |= 0xFF000000FF000000ULL;
+				}
+				if ((needed & 4u) != 0) {
+					uint32_t* p32 = (uint32_t*)pumpBuf.data();
+					size_t lastIdx = pixels - 1;
+					p32[lastIdx] |= 0xFF000000u;
+				}
 			}
 		}
 
