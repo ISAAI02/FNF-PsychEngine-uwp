@@ -56,14 +56,14 @@ class DialogueCharacter extends FlxSprite
 
 		#if MODS_ALLOWED
 		var path:String = Paths.modFolders(characterPath);
-		if (!FileSystem.exists(path)) {
+		if (!Paths.fastExists(path)) {
 			path = Paths.getSharedPath(characterPath);
 		}
 
-		if(!FileSystem.exists(path) && !Assets.exists(path)) {
+		if(!Paths.fastExists(path) && !Assets.exists(path)) {
 			path = Paths.getSharedPath('images/dialogue/' + DEFAULT_CHARACTER + '.json');
 		}
-		rawJson = FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path);
+		rawJson = Paths.fastExists(path) ? Paths.getCachedText(path) : Assets.getText(path);
 
 		#else
 		var path:String = Paths.getSharedPath(characterPath);

@@ -228,10 +228,17 @@ class ExtraFunctions
 			try {
 				#if MODS_ALLOWED
 				if(!absolute)
-					File.saveContent(Paths.mods(path), content);
+				{
+					var modSavePath:String = Paths.mods(path);
+					File.saveContent(modSavePath, content);
+					Paths.noteModPathChanged(modSavePath, true, false);
+				}
 				else
 				#end
+				{
 					File.saveContent(path, content);
+					Paths.noteModPathChanged(path, true, false);
+				}
 
 				return true;
 			} catch (e:Dynamic) {
@@ -247,6 +254,7 @@ class ExtraFunctions
 				if(Paths.fastExists(lePath))
 				{
 					FileSystem.deleteFile(lePath);
+					Paths.noteModPathChanged(lePath, false, false);
 					return true;
 				}
 			} catch (e:Dynamic) {

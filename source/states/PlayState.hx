@@ -308,6 +308,7 @@ class PlayState extends MusicBeatState
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
 		HapticUtil.resetNoteHits();
 		#if (winrt && MODS_ALLOWED) Paths.preindexActiveModVideos(); #end
+		#if (winrt && VIDEOS_ALLOWED && hxvlc) hxvlc.openfl.Video.prewarmUwpResources(); #end
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
 		_vsliceSavedDownScroll = ClientPrefs.data.downScroll;

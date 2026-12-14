@@ -385,7 +385,7 @@ class DialogueBoxPsych extends FlxSpriteGroup
 
 	inline public static function parseDialogue(path:String):DialogueFile {
 		#if MODS_ALLOWED
-		return cast (FileSystem.exists(path)) ? Json.parse(File.getContent(path)) : dummy();
+		return cast (Paths.fastExists(path)) ? Json.parse(Paths.getCachedText(path)) : dummy();
 		#else
 		return cast (Assets.exists(path, TEXT)) ? Json.parse(Assets.getText(path)) : dummy();
 		#end

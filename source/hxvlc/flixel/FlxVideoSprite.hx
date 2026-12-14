@@ -12,12 +12,25 @@ class FlxVideoSprite extends FlxSprite
 {
 	public var bitmap:Null<FlxInternalVideo>;
 	public var autoVolumeHandle:Bool = true;
+	@:noCompletion private static var _sharedEmptyGraphic:Null<FlxGraphic> = null;
 
 	public function new(?x:Float = 0, ?y:Float = 0):Void
 	{
 		super(x, y);
 
-		makeGraphic(1, 1, FlxColor.TRANSPARENT);
+		if (_sharedEmptyGraphic == null)
+		{
+			_sharedEmptyGraphic = FlxGraphic.fromBitmapData(new BitmapData(1, 1, true, 0x00000000), false, '__hxvlc_empty_transparent__', false);
+			if (_sharedEmptyGraphic != null)
+			{
+				_sharedEmptyGraphic.persist = true;
+				_sharedEmptyGraphic.destroyOnNoUse = false;
+			}
+		}
+		if (_sharedEmptyGraphic != null)
+			loadGraphic(_sharedEmptyGraphic);
+		else
+			makeGraphic(1, 1, FlxColor.TRANSPARENT);
 
 		bitmap = new FlxInternalVideo(null, antialiasing);
 		bitmap.onFormatSetup.add(function():Void
@@ -90,16 +103,22 @@ class FlxVideoSprite extends FlxSprite
 			bitmap.togglePaused();
 	}
 
+	public override function draw():Void
+	{
+		if (bitmap == null || !bitmap.hasVideoFrame)
+			return;
+		super.draw();
+	}
+
 	public override function destroy():Void
 	{
-		super.destroy();
-
 		if (bitmap != null)
 		{
 			FlxG.removeChild(bitmap);
 			bitmap.dispose();
 			bitmap = null;
 		}
+		super.destroy();
 	}
 
 	public override function kill():Void

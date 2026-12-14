@@ -1085,6 +1085,12 @@ class Video extends Bitmap
 	private static var uwpBytesPool:Array<Bytes> = [];
 
 	@:noCompletion
+	private static var uwpTexturePool:Array<{ctx:openfl.display3D.Context3D, w:Int, h:Int, tex:Texture}> = [];
+
+	@:noCompletion
+	private static var dummyEmptyBitmapData:Null<BitmapData> = null;
+
+	@:noCompletion
 	private static function acquireUwpBytes(byteLength:Int):Bytes
 	{
 		for (i in 0...uwpBytesPool.length)
@@ -1109,11 +1115,93 @@ class Video extends Bitmap
 	}
 
 	@:noCompletion
+	private static function acquireUwpTexture(ctx:openfl.display3D.Context3D, width:Int, height:Int):Texture
+	{
+		var i:Int = uwpTexturePool.length - 1;
+		while (i >= 0)
+		{
+			final item = uwpTexturePool[i];
+			if (item.ctx != ctx)
+			{
+				if (item.tex != null)
+					item.tex.dispose();
+				uwpTexturePool.splice(i, 1);
+			}
+			else if (item.w == width && item.h == height && item.tex != null)
+			{
+				final tex:Texture = item.tex;
+				uwpTexturePool.splice(i, 1);
+				return tex;
+			}
+			i--;
+		}
+		return new Texture(ctx, width, height);
+	}
+
+	@:noCompletion
+	private static function releaseUwpTexture(ctx:Null<openfl.display3D.Context3D>, width:Int, height:Int, tex:Null<Texture>):Void
+	{
+		if (tex == null)
+			return;
+		if (ctx != null && width > 0 && height > 0 && uwpTexturePool.length < 4)
+		{
+			uwpTexturePool.push({ctx: ctx, w: width, h: height, tex: tex});
+			return;
+		}
+		tex.dispose();
+	}
+
+	public static function prewarmUwpResources():Void
+	{
+		UWPVideoBackend.warmupAsync();
+
+		final hdBytes:Int = 1280 * 720 * 4;
+		var bytesCount:Int = 0;
+		for (b in uwpBytesPool)
+			if (b != null && b.length == hdBytes) bytesCount++;
+		while (bytesCount < 2 && uwpBytesPool.length < 6)
+		{
+			uwpBytesPool.push(Bytes.alloc(hdBytes));
+			bytesCount++;
+		}
+
+		final ctx:Null<openfl.display3D.Context3D> = (Lib.current != null && Lib.current.stage != null) ? Lib.current.stage.context3D : null;
+		if (ctx != null)
+		{
+			var texCount:Int = 0;
+			var i:Int = uwpTexturePool.length - 1;
+			while (i >= 0)
+			{
+				final item = uwpTexturePool[i];
+				if (item.ctx != ctx)
+				{
+					if (item.tex != null) item.tex.dispose();
+					uwpTexturePool.splice(i, 1);
+				}
+				else if (item.w == 1280 && item.h == 720 && item.tex != null)
+				{
+					texCount++;
+				}
+				i--;
+			}
+			while (texCount < 2 && uwpTexturePool.length < 4)
+			{
+				uwpTexturePool.push({ctx: ctx, w: 1280, h: 720, tex: new Texture(ctx, 1280, 720)});
+				texCount++;
+			}
+		}
+	}
+
+	@:noCompletion
 	private var lastReportedTimeMs:Int = -1;
+
+	public var hasVideoFrame:Bool = false;
 
 	public function new(?instance:Dynamic, smoothing:Bool = true):Void
 	{
-		super(new BitmapData(1, 1, true, 0x000000), NEVER, smoothing);
+		if (dummyEmptyBitmapData == null)
+			dummyEmptyBitmapData = new BitmapData(1, 1, true, 0x00000000);
+		super(dummyEmptyBitmapData, NEVER, smoothing);
 
 		uwpId = UWPVideoBackend.create();
 
@@ -1154,6 +1242,7 @@ class Video extends Bitmap
 
 		final loop:Bool = parseLoopOption(options);
 		lastReportedTimeMs = -1;
+		hasVideoFrame = false;
 
 		if ((location is Bytes))
 		{
@@ -1248,6 +1337,7 @@ class Video extends Bitmap
 		if (disposed || uwpId <= 0)
 			return;
 
+		hasVideoFrame = false;
 		UWPVideoBackend.stop(uwpId);
 		onStopped.dispatch();
 	}
@@ -1300,6 +1390,7 @@ class Video extends Bitmap
 			return;
 
 		disposed = true;
+		hasVideoFrame = false;
 
 		if (Lib.current != null && Lib.current.stage != null)
 		{
@@ -1319,8 +1410,18 @@ class Video extends Bitmap
 		frameTypedArray = null;
 		frameBufferBytes = null;
 
-		if (bitmapData != null)
+		if (bitmapData != null && bitmapData != dummyEmptyBitmapData)
+		{
+			if (bitmapData.__texture != null)
+			{
+				final ctx:Null<openfl.display3D.Context3D> = (Lib.current != null && Lib.current.stage != null) ? Lib.current.stage.context3D : null;
+				releaseUwpTexture(ctx, bitmapData.width, bitmapData.height, cast(bitmapData.__texture, Texture));
+				bitmapData.__texture = null;
+				bitmapData.__textureContext = null;
+			}
 			bitmapData.dispose();
+		}
+		bitmapData = dummyEmptyBitmapData;
 	}
 
 	@:noCompletion
@@ -1336,14 +1437,22 @@ class Video extends Bitmap
 			return;
 		}
 
-		if (bitmapData == null || bitmapData.width != width || bitmapData.height != height || bitmapData.__texture == null)
+		if (bitmapData == null || bitmapData == dummyEmptyBitmapData || bitmapData.width != width || bitmapData.height != height || bitmapData.__texture == null)
 		{
-			if (bitmapData != null)
+			if (bitmapData != null && bitmapData != dummyEmptyBitmapData)
+			{
+				if (bitmapData.__texture != null)
+				{
+					releaseUwpTexture(Lib.current.stage.context3D, bitmapData.width, bitmapData.height, cast(bitmapData.__texture, Texture));
+					bitmapData.__texture = null;
+					bitmapData.__textureContext = null;
+				}
 				bitmapData.dispose();
+			}
 
 			bitmapData = new BitmapData(0, 0, true, 0);
 			bitmapData.rect.setTo(0, 0, width, height);
-			bitmapData.__texture = new Texture(Lib.current.stage.context3D, width, height);
+			bitmapData.__texture = acquireUwpTexture(Lib.current.stage.context3D, width, height);
 			bitmapData.__textureContext = bitmapData.__texture.__textureContext;
 			bitmapData.__resize(width, height);
 			bitmapData.__isValid = true;
@@ -1357,8 +1466,8 @@ class Video extends Bitmap
 			if (frameBufferBytes == null)
 				frameBufferBytes = acquireUwpBytes(byteLen);
 			frameTypedArray = UInt8Array.fromBytes(frameBufferBytes);
+			hasVideoFrame = false;
 			UWPVideoBackend.setSwapRB(uwpId, TextureBase.__supportsBGRA == false);
-			cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
 		}
 
 		onFormatSetup.dispatch();
@@ -1372,6 +1481,7 @@ class Video extends Bitmap
 
 		if (UWPVideoBackend.pollFailed(uwpId))
 		{
+			hasVideoFrame = false;
 			onEncounteredError.dispatch('UWP MediaPlayer failed to decode video: ${currentMrl ?? "unknown"}');
 			return;
 		}
@@ -1396,12 +1506,13 @@ class Video extends Bitmap
 			setupUwpTexture(w, h);
 		}
 
-		if (!inBackground && bitmapData != null && bitmapData.__texture != null && frameBufferBytes != null && frameTypedArray != null)
+		if (!inBackground && bitmapData != null && bitmapData != dummyEmptyBitmapData && bitmapData.__texture != null && frameBufferBytes != null && frameTypedArray != null)
 		{
 			final swapRB:Bool = (TextureBase.__supportsBGRA == false);
 			if (UWPVideoBackend.copyFrame(uwpId, frameBufferBytes.getData(), swapRB))
 			{
 				cast(bitmapData.__texture, Texture).uploadFromTypedArray(frameTypedArray);
+				hasVideoFrame = true;
 				__setRenderDirty();
 
 				final curMs:Int = UWPVideoBackend.getTimeMs(uwpId);
@@ -1418,6 +1529,7 @@ class Video extends Bitmap
 
 		if (UWPVideoBackend.pollEnded(uwpId))
 		{
+			hasVideoFrame = false;
 			onEndReached.dispatch();
 		}
 	}

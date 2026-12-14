@@ -274,6 +274,14 @@ struct PlayerSlot {
 
 	HANDLE frameEvent = nullptr;
 	std::atomic<bool> hasNewFrameAtomic{false};
+	std::atomic<bool> openedPendingAtomic{false};
+	std::atomic<bool> endedPendingAtomic{false};
+	std::atomic<bool> failedPendingAtomic{false};
+	std::atomic<bool> isPlayingAtomic{false};
+	std::atomic<uint32_t> videoWAtomic{0};
+	std::atomic<uint32_t> videoHAtomic{0};
+	std::atomic<int64_t> durationMsAtomic{0};
+	std::atomic<int64_t> cachedPosMsAtomic{0};
 	bool pumpStarted = false;
 
 	std::vector<uint8_t> pixelBuf[2];
@@ -322,7 +330,9 @@ struct PlayerSlot {
 	}
 
 	void UpdateActiveCountLocked() {
-		const bool shouldCount = (!closing && isOpened && wantPlay && !paused);
+		const bool playingNow = (!closing && wantPlay && !paused);
+		isPlayingAtomic.store(playingNow, std::memory_order_relaxed);
+		const bool shouldCount = (playingNow && isOpened);
 		if (shouldCount && !activeCounted) {
 			activeCounted = true;
 			g_activeVideoCount.fetch_add(1, std::memory_order_relaxed);
@@ -410,6 +420,8 @@ struct PlayerSlot {
 
 		videoW = w;
 		videoH = h;
+		videoWAtomic.store(w, std::memory_order_release);
+		videoHAtomic.store(h, std::memory_order_release);
 		expandLimitedRange = g_isXboxConsole;
 		size_t byteCount = (size_t)w * (size_t)h * 4u;
 		hasNewFrameAtomic.store(false, std::memory_order_release);
@@ -457,8 +469,10 @@ struct PlayerSlot {
 						EnsureSurfacesLocked(w, h);
 						if (sizeChanged) {
 							openedPending = true;
+							openedPendingAtomic.store(true, std::memory_order_release);
 						}
 					}
+					cachedPosMsAtomic.store(cachedPosMs, std::memory_order_relaxed);
 				}
 			}
 		} catch (...) {}
@@ -780,6 +794,7 @@ struct PlayerSlot {
 						if (sess != nullptr && sess->PlaybackState == Windows::Media::Playback::MediaPlaybackState::Playing) {
 							EnterCriticalSection(&self->cs);
 							self->cachedPosMs = sess->Position.Duration / 10000LL;
+							self->cachedPosMsAtomic.store(self->cachedPosMs, std::memory_order_relaxed);
 							LeaveCriticalSection(&self->cs);
 							isPlayingNow = true;
 						}
@@ -824,6 +839,7 @@ struct PlayerSlot {
 						ClampVideoDims(w, h, self->maxClampW, self->maxClampH);
 						self->EnsureSurfacesLocked(w, h);
 						self->durationMs = sess->NaturalDuration.Duration / 10000LL;
+						self->durationMsAtomic.store(self->durationMs, std::memory_order_relaxed);
 						sess->PlaybackRate = self->rate;
 						sender->Volume = self->volume;
 						sender->IsLoopingEnabled = self->loopEnabled;
@@ -836,6 +852,7 @@ struct PlayerSlot {
 						self->prewarmStartTick = GetTickCount64();
 						self->isOpened = true;
 						self->openedPending = true;
+						self->openedPendingAtomic.store(true, std::memory_order_release);
 						self->UpdateActiveCountLocked();
 						if (self->wantPlay && !self->paused) {
 							self->prewarmPending = false;
@@ -884,6 +901,7 @@ struct PlayerSlot {
 				if (!self->closing) {
 					self->wantPlay = false;
 					self->endedPending = true;
+					self->endedPendingAtomic.store(true, std::memory_order_release);
 					self->UpdateActiveCountLocked();
 				}
 				LeaveCriticalSection(&self->cs);
@@ -898,6 +916,7 @@ struct PlayerSlot {
 				if (!self->closing) {
 					self->wantPlay = false;
 					self->failedPending = true;
+					self->failedPendingAtomic.store(true, std::memory_order_release);
 					self->UpdateActiveCountLocked();
 				}
 				LeaveCriticalSection(&self->cs);
@@ -925,15 +944,7 @@ static int CreateSlot()
 	EnsureLocks();
 	auto slot = std::make_shared<PlayerSlot>();
 
-	// Pop a pre-warmed MediaPlayer in ~0.01ms if ready; otherwise create asynchronously on worker thread!
-	auto warmMp = AcquireWarmOrNewPlayer();
-	if (warmMp != nullptr) {
-		EnterCriticalSection(&slot->cs);
-		slot->player = warmMp;
-		slot->AttachCallbacksLocked(slot);
-		LeaveCriticalSection(&slot->cs);
-	}
-
+	// Zero COM/WinRT work on main thread: worker acquires pre-warmed MediaPlayer during LoadPath/LoadBytes
 	EnterCriticalSection(&g_mapLock);
 	int id = g_nextId++;
 	g_players[id] = slot;
@@ -955,6 +966,12 @@ static void DestroySlot(int id)
 	if (!slot) return;
 
 	Windows::Media::Playback::MediaPlayer^ mp = nullptr;
+	Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface^ surf = nullptr;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> gpu;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> st0;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> st1;
+	std::vector<uint8_t> pb0;
+	std::vector<uint8_t> pb1;
 	bool hadTokens = false;
 	auto tOpen = slot->tokOpened;
 	auto tFrame = slot->tokFrame;
@@ -970,10 +987,11 @@ static void DestroySlot(int id)
 	slot->player = nullptr;
 	hadTokens = slot->hasTokens;
 	slot->hasTokens = false;
+	surf = slot->winrtSurface;
 	slot->winrtSurface = nullptr;
-	slot->gpuTex.Reset();
-	slot->stageTex[0].Reset();
-	slot->stageTex[1].Reset();
+	gpu.Swap(slot->gpuTex);
+	st0.Swap(slot->stageTex[0]);
+	st1.Swap(slot->stageTex[1]);
 	slot->stageReading = -1;
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
@@ -981,29 +999,34 @@ static void DestroySlot(int id)
 	LeaveCriticalSection(&slot->cs);
 
 	slot->hasNewFrameAtomic.store(false, std::memory_order_release);
+	slot->openedPendingAtomic.store(false, std::memory_order_release);
+	slot->endedPendingAtomic.store(false, std::memory_order_release);
+	slot->failedPendingAtomic.store(false, std::memory_order_release);
 	EnterCriticalSection(&slot->bufLock);
 	slot->hasNewFrame = false;
-	slot->pixelBuf[0].clear();
-	slot->pixelBuf[1].clear();
+	pb0.swap(slot->pixelBuf[0]);
+	pb1.swap(slot->pixelBuf[1]);
 	LeaveCriticalSection(&slot->bufLock);
 
 	if (slot->frameEvent != nullptr) {
 		SetEvent(slot->frameEvent);
 	}
 
-	if (mp != nullptr) {
-		// Dispose MediaPlayer asynchronously on worker thread so main thread never stalls on teardown either!
-		std::thread([mp, hadTokens, tOpen, tFrame, tEnd, tFail]() mutable {
+	if (mp != nullptr || surf != nullptr || gpu || st0 || st1 || !pb0.empty() || !pb1.empty()) {
+		// Move all D3D11/COM/MediaPlayer/buffer teardown off main thread so closing videos causes zero frame drop
+		std::thread([mp, surf, gpu, st0, st1, pb0 = std::move(pb0), pb1 = std::move(pb1), hadTokens, tOpen, tFrame, tEnd, tFail]() mutable {
 			try {
-				if (hadTokens) {
-					mp->MediaOpened -= tOpen;
-					mp->VideoFrameAvailable -= tFrame;
-					mp->MediaEnded -= tEnd;
-					mp->MediaFailed -= tFail;
+				if (mp != nullptr) {
+					if (hadTokens) {
+						mp->MediaOpened -= tOpen;
+						mp->VideoFrameAvailable -= tFrame;
+						mp->MediaEnded -= tEnd;
+						mp->MediaFailed -= tFail;
+					}
+					mp->Pause();
+					mp->Source = nullptr;
+					delete mp;
 				}
-				mp->Pause();
-				mp->Source = nullptr;
-				delete mp;
 			} catch (...) {}
 		}).detach();
 	}
@@ -1021,13 +1044,15 @@ static bool EnsureSlotPlayerOnWorker(const std::shared_ptr<PlayerSlot>& self)
 	if (alreadyHas) return true;
 
 	EnsureD3D();
-	Windows::Media::Playback::MediaPlayer^ mp = nullptr;
-	try {
-		mp = ref new Windows::Media::Playback::MediaPlayer();
-		mp->IsVideoFrameServerEnabled = true;
-		mp->AutoPlay = false;
-	} catch (...) {
-		return false;
+	Windows::Media::Playback::MediaPlayer^ mp = AcquireWarmOrNewPlayer();
+	if (mp == nullptr) {
+		try {
+			mp = ref new Windows::Media::Playback::MediaPlayer();
+			mp->IsVideoFrameServerEnabled = true;
+			mp->AutoPlay = false;
+		} catch (...) {
+			return false;
+		}
 	}
 
 	EnterCriticalSection(&self->cs);
@@ -1074,6 +1099,11 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	slot->failedPending = false;
 	slot->durationMs = 0;
 	slot->cachedPosMs = 0;
+	slot->openedPendingAtomic.store(false, std::memory_order_release);
+	slot->endedPendingAtomic.store(false, std::memory_order_release);
+	slot->failedPendingAtomic.store(false, std::memory_order_release);
+	slot->durationMsAtomic.store(0, std::memory_order_relaxed);
+	slot->cachedPosMsAtomic.store(0, std::memory_order_relaxed);
 	slot->stageReading = -1;
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
@@ -1095,7 +1125,10 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 		EnsureD3D();
 		if (!EnsureSlotPlayerOnWorker(self)) {
 			EnterCriticalSection(&self->cs);
-			if (!self->closing && self->loadGeneration == gen) self->failedPending = true;
+			if (!self->closing && self->loadGeneration == gen) {
+				self->failedPending = true;
+				self->failedPendingAtomic.store(true, std::memory_order_release);
+			}
 			LeaveCriticalSection(&self->cs);
 			return;
 		}
@@ -1226,9 +1259,11 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 					}
 				} catch (...) {
 					self->failedPending = true;
+					self->failedPendingAtomic.store(true, std::memory_order_release);
 				}
 			} else {
 				self->failedPending = true;
+				self->failedPendingAtomic.store(true, std::memory_order_release);
 			}
 		}
 		LeaveCriticalSection(&self->cs);
@@ -1263,6 +1298,11 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	slot->failedPending = false;
 	slot->durationMs = 0;
 	slot->cachedPosMs = 0;
+	slot->openedPendingAtomic.store(false, std::memory_order_release);
+	slot->endedPendingAtomic.store(false, std::memory_order_release);
+	slot->failedPendingAtomic.store(false, std::memory_order_release);
+	slot->durationMsAtomic.store(0, std::memory_order_relaxed);
+	slot->cachedPosMsAtomic.store(0, std::memory_order_relaxed);
 	slot->stageReading = -1;
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
@@ -1282,7 +1322,10 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 		EnsureD3D();
 		if (!EnsureSlotPlayerOnWorker(self)) {
 			EnterCriticalSection(&self->cs);
-			if (!self->closing && self->loadGeneration == gen) self->failedPending = true;
+			if (!self->closing && self->loadGeneration == gen) {
+				self->failedPending = true;
+				self->failedPendingAtomic.store(true, std::memory_order_release);
+			}
 			LeaveCriticalSection(&self->cs);
 			return;
 		}
@@ -1308,9 +1351,13 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 					self->player->Volume = immediatePlay ? self->volume : 0.0;
 					self->player->Source = mediaSrc;
 					if (immediatePlay) self->player->Play();
-				} catch (...) { self->failedPending = true; }
+				} catch (...) {
+					self->failedPending = true;
+					self->failedPendingAtomic.store(true, std::memory_order_release);
+				}
 			} else {
 				self->failedPending = true;
+				self->failedPendingAtomic.store(true, std::memory_order_release);
 			}
 		}
 		LeaveCriticalSection(&self->cs);
@@ -1357,7 +1404,6 @@ class UWPVideoBackend
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
 		EnterCriticalSection(&slot->cs);
-		slot->StartPumpLocked(slot);
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
@@ -1365,8 +1411,6 @@ class UWPVideoBackend
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_PLAY, 0, 0.0);
-		} else if (!slot->closing && slot->player != nullptr) {
-			try { slot->player->AutoPlay = true; } catch (...) {}
 		}
 		LeaveCriticalSection(&slot->cs);
 		return true;
@@ -1380,7 +1424,6 @@ class UWPVideoBackend
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return;
 		EnterCriticalSection(&slot->cs);
-		slot->StartPumpLocked(slot);
 		slot->paused = true;
 		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
@@ -1399,7 +1442,6 @@ class UWPVideoBackend
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return;
 		EnterCriticalSection(&slot->cs);
-		slot->StartPumpLocked(slot);
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
@@ -1407,8 +1449,6 @@ class UWPVideoBackend
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_PLAY, 0, 0.0);
-		} else if (!slot->closing && slot->player != nullptr) {
-			try { slot->player->AutoPlay = true; } catch (...) {}
 		}
 		LeaveCriticalSection(&slot->cs);
 	')
@@ -1418,10 +1458,10 @@ class UWPVideoBackend
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return;
 		EnterCriticalSection(&slot->cs);
-		slot->StartPumpLocked(slot);
 		slot->wantPlay = false;
 		slot->paused = false;
 		slot->cachedPosMs = 0;
+		slot->cachedPosMsAtomic.store(0, std::memory_order_relaxed);
 		slot->hasPendingSeek = false;
 		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
@@ -1434,11 +1474,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
-		bool res = false;
-		EnterCriticalSection(&slot->cs);
-		res = slot->wantPlay && !slot->paused && !slot->closing;
-		LeaveCriticalSection(&slot->cs);
-		return res;
+		return slot->isPlayingAtomic.load(std::memory_order_relaxed);
 	')
 	public static function isPlaying(id:Int):Bool
 	{
@@ -1448,10 +1484,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return 0;
-		EnterCriticalSection(&slot->cs);
-		int w = (int)slot->videoW;
-		LeaveCriticalSection(&slot->cs);
-		return w;
+		return (int)slot->videoWAtomic.load(std::memory_order_acquire);
 	')
 	public static function getWidth(id:Int):Int
 	{
@@ -1461,10 +1494,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return 0;
-		EnterCriticalSection(&slot->cs);
-		int h = (int)slot->videoH;
-		LeaveCriticalSection(&slot->cs);
-		return h;
+		return (int)slot->videoHAtomic.load(std::memory_order_acquire);
 	')
 	public static function getHeight(id:Int):Int
 	{
@@ -1474,14 +1504,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
-		bool res = false;
-		EnterCriticalSection(&slot->cs);
-		if (slot->openedPending) {
-			slot->openedPending = false;
-			res = true;
-		}
-		LeaveCriticalSection(&slot->cs);
-		return res;
+		return slot->openedPendingAtomic.exchange(false, std::memory_order_acq_rel);
 	')
 	public static function pollOpened(id:Int):Bool
 	{
@@ -1491,14 +1514,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
-		bool res = false;
-		EnterCriticalSection(&slot->cs);
-		if (slot->endedPending) {
-			slot->endedPending = false;
-			res = true;
-		}
-		LeaveCriticalSection(&slot->cs);
-		return res;
+		return slot->endedPendingAtomic.exchange(false, std::memory_order_acq_rel);
 	')
 	public static function pollEnded(id:Int):Bool
 	{
@@ -1508,14 +1524,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
-		bool res = false;
-		EnterCriticalSection(&slot->cs);
-		if (slot->failedPending) {
-			slot->failedPending = false;
-			res = true;
-		}
-		LeaveCriticalSection(&slot->cs);
-		return res;
+		return slot->failedPendingAtomic.exchange(false, std::memory_order_acq_rel);
 	')
 	public static function pollFailed(id:Int):Bool
 	{
@@ -1534,8 +1543,8 @@ class UWPVideoBackend
 		if (!slot || outBytes == null()) return false;
 		slot->wantSwapRB.store(swapRB, std::memory_order_relaxed);
 		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) return false;
+		if (!TryEnterCriticalSection(&slot->bufLock)) return false;
 		bool copied = false;
-		EnterCriticalSection(&slot->bufLock);
 		const int idx = slot->frontBuf;
 		if (!slot->closing && slot->hasNewFrame && !slot->pixelBuf[idx].empty()) {
 			size_t needed = slot->pixelBuf[idx].size();
@@ -1582,10 +1591,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return 0;
-		EnterCriticalSection(&slot->cs);
-		int ms = (int)slot->cachedPosMs;
-		LeaveCriticalSection(&slot->cs);
-		return ms;
+		return (int)slot->cachedPosMsAtomic.load(std::memory_order_relaxed);
 	')
 	public static function getTimeMs(id:Int):Int
 	{
@@ -1597,13 +1603,14 @@ class UWPVideoBackend
 		if (!slot) return;
 		if (ms < 0) ms = 0;
 		EnterCriticalSection(&slot->cs);
-		slot->StartPumpLocked(slot);
 		if (ms == 0 && slot->paused && slot->cachedPosMs <= 50 && !slot->hasPendingSeek) {
 			slot->cachedPosMs = 0;
+			slot->cachedPosMsAtomic.store(0, std::memory_order_relaxed);
 			LeaveCriticalSection(&slot->cs);
 			return;
 		}
 		slot->cachedPosMs = ms;
+		slot->cachedPosMsAtomic.store(ms, std::memory_order_relaxed);
 		slot->hasPendingSeek = true;
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_SEEK, (int64_t)ms, 0.0);
@@ -1615,10 +1622,7 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return 0;
-		EnterCriticalSection(&slot->cs);
-		int len = (int)slot->durationMs;
-		LeaveCriticalSection(&slot->cs);
-		return len;
+		return (int)slot->durationMsAtomic.load(std::memory_order_relaxed);
 	')
 	public static function getLengthMs(id:Int):Int
 	{
