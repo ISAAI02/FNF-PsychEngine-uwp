@@ -75,6 +75,25 @@ class Paths
 		}
 	}
 
+	public static function prewarmTrackedTexturesOnGPU():Void
+	{
+		if (FlxG.stage == null || FlxG.stage.context3D == null)
+			return;
+		var ctx = FlxG.stage.context3D;
+		for (key in localTrackedAssets)
+		{
+			var graph:FlxGraphic = currentTrackedAssets.get(key);
+			if (graph != null && graph.bitmap != null && graph.bitmap.__texture == null && graph.bitmap.image != null)
+			{
+				try
+				{
+					graph.bitmap.getTexture(ctx);
+				}
+				catch (e:Dynamic) {}
+			}
+		}
+	}
+
 	// define the locally tracked assets
 	public static var localTrackedAssets:Array<String> = [];
 

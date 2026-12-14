@@ -275,6 +275,7 @@ class PlayState extends MusicBeatState
 	private var gameFroze:Bool = false;
 	private var requiresSyncing:Bool = false;
 	private var lastCorrectSongPos:Float = -1.0;
+	private var _syncThreadRunning:Bool = false;
 
 	private static var _lastLoadedModDirectory:String = '';
 	public static var nextReloadAll:Bool = false;
@@ -657,21 +658,25 @@ class PlayState extends MusicBeatState
 			eventNotes.sort(sortByTime);
 		}
 
-		startCallback();
-		RecalculateRating(false, false);
-
-		FlxG.stage.addEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
-		FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, onKeyRelease);
-
-		//PRECACHING THINGS THAT GET USED FREQUENTLY TO AVOID LAGSPIKES
+		//PRECACHING ENGINE ASSETS BEFORE COUNTDOWN STARTS (keeps script callback order unchanged)
 		if(ClientPrefs.data.hitsoundVolume > 0) Paths.sound('hitsound');
-		if(!ClientPrefs.data.ghostTapping) for (i in 1...4) Paths.sound('missnote$i');
+		for (i in 1...4) Paths.sound('missnote$i');
 		Paths.image('alphabet');
 
 		if (PauseSubState.songName != null)
 			Paths.music(PauseSubState.songName);
 		else if(Paths.formatToSongPath(ClientPrefs.data.pauseMusic) != 'none')
 			Paths.music(Paths.formatToSongPath(ClientPrefs.data.pauseMusic));
+
+		cacheCountdown();
+		cachePopUpScore();
+		Paths.clearUnusedMemory(false);
+
+		startCallback();
+		RecalculateRating(false, false);
+
+		FlxG.stage.addEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
+		FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, onKeyRelease);
 
 		resetRPC();
 
@@ -694,10 +699,7 @@ class PlayState extends MusicBeatState
 		#end
 
 		super.create();
-		Paths.clearUnusedMemory(false);
-
-		cacheCountdown();
-		cachePopUpScore();
+		Paths.prewarmTrackedTexturesOnGPU();
 
 		if(eventNotes.length < 1) checkEventNote();
 	}
@@ -1317,11 +1319,26 @@ class PlayState extends MusicBeatState
 		FlxG.sound.playMusic(inst._sound, 1, false);
 		#if FLX_PITCH FlxG.sound.music.pitch = playbackRate; #end
 		FlxG.sound.music.onComplete = finishSong.bind();
-		vocals.play();
-		opponentVocals.play();
 
-		setSongTime(Math.max(0, startOnTime - 500) + Conductor.offset);
-		startOnTime = 0;
+		if (startOnTime > 0)
+		{
+			setSongTime(Math.max(0, startOnTime - 500) + Conductor.offset);
+			startOnTime = 0;
+		}
+		else
+		{
+			if (vocals != null && vocals.length > 0)
+			{
+				#if FLX_PITCH vocals.pitch = playbackRate; #end
+				vocals.play();
+			}
+			if (opponentVocals != null && opponentVocals.length > 0)
+			{
+				#if FLX_PITCH opponentVocals.pitch = playbackRate; #end
+				opponentVocals.play();
+			}
+			Conductor.songPosition = Conductor.offset;
+		}
 
 		if(paused) {
 			//trace('Oopsie doopsie! Paused sound');
@@ -4289,7 +4306,15 @@ class PlayState extends MusicBeatState
 		if (requiresSyncing)
 		{
 			requiresSyncing = false;
-			setSongTime(lastCorrectSongPos);
+			if (lastCorrectSongPos >= 0)
+			{
+				var rewindDeltaMs:Int = Std.int(Conductor.songPosition - lastCorrectSongPos);
+				setSongTime(lastCorrectSongPos);
+				#if (winrt && VIDEOS_ALLOWED && hxvlc)
+				if (rewindDeltaMs > 30)
+					hxvlc.uwp.UWPVideoBackend.nudgeAllPlayingVideos(-rewindDeltaMs);
+				#end
+			}
 		}
 
 		gameFroze = false;
@@ -4299,6 +4324,13 @@ class PlayState extends MusicBeatState
 	{
 		if (endingSong || isExiting || transitioning || shutdownThread)
 			return;
+
+		if (!FlxG.signals.preUpdate.has(checkForResync))
+			FlxG.signals.preUpdate.add(checkForResync);
+
+		if (_syncThreadRunning)
+			return;
+		_syncThreadRunning = true;
 
 		Thread.create(function()
 		{
@@ -4319,11 +4351,9 @@ class PlayState extends MusicBeatState
 				}
 				gameFroze = true;
 
-				Sys.sleep(0.25);
+				Sys.sleep(0.65);
 			}
+			_syncThreadRunning = false;
 		});
-
-		if (!FlxG.signals.preUpdate.has(checkForResync))
-			FlxG.signals.preUpdate.add(checkForResync);
 	}
 }

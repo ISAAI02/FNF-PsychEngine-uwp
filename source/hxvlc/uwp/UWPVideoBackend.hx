@@ -305,6 +305,7 @@ struct PlayerSlot {
 	bool paused = false;
 	bool prewarmPending = false;
 	ULONGLONG prewarmStartTick = 0;
+	ULONGLONG playRequestTick = 0;
 	bool hasPendingSeek = false;
 	bool loopEnabled = false;
 	bool openedPending = false;
@@ -856,6 +857,18 @@ struct PlayerSlot {
 						self->UpdateActiveCountLocked();
 						if (self->wantPlay && !self->paused) {
 							self->prewarmPending = false;
+							if (self->cachedPosMs == 0 && self->playRequestTick > 0) {
+								ULONGLONG nowTick = GetTickCount64();
+								int64_t catchupMs = (nowTick > self->playRequestTick) ? (int64_t)(nowTick - self->playRequestTick) : 0;
+								if (catchupMs >= 45 && catchupMs <= 4000 && (self->durationMs <= 0 || catchupMs < self->durationMs - 200)) {
+									Windows::Foundation::TimeSpan catchTs;
+									catchTs.Duration = catchupMs * 10000LL;
+									sess->Position = catchTs;
+									self->cachedPosMs = catchupMs;
+									self->cachedPosMsAtomic.store(catchupMs, std::memory_order_relaxed);
+								}
+							}
+							self->playRequestTick = 0;
 							sender->AutoPlay = true;
 							sender->Volume = self->volume;
 							sender->Play();
@@ -981,6 +994,7 @@ static void DestroySlot(int id)
 	EnterCriticalSection(&slot->cs);
 	slot->closing = true;
 	slot->wantPlay = false;
+	slot->playRequestTick = 0;
 	slot->UpdateActiveCountLocked();
 	slot->cmdQueue.clear();
 	mp = slot->player;
@@ -1092,6 +1106,7 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	slot->prewarmPending = !(slot->wantPlay && !slot->paused);
 	slot->UpdateActiveCountLocked();
 	slot->prewarmStartTick = 0;
+	slot->playRequestTick = 0;
 	slot->hasPendingSeek = false;
 	slot->loopEnabled = loop;
 	slot->openedPending = false;
@@ -1250,6 +1265,9 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 				try {
 					const bool immediatePlay = (self->wantPlay && !self->paused);
 					self->prewarmPending = !immediatePlay;
+					if (immediatePlay && self->playRequestTick == 0) {
+						self->playRequestTick = GetTickCount64();
+					}
 					self->player->AutoPlay = immediatePlay;
 					self->player->IsLoopingEnabled = loop;
 					self->player->Volume = immediatePlay ? self->volume : 0.0;
@@ -1291,6 +1309,7 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	slot->prewarmPending = !(slot->wantPlay && !slot->paused);
 	slot->UpdateActiveCountLocked();
 	slot->prewarmStartTick = 0;
+	slot->playRequestTick = 0;
 	slot->hasPendingSeek = false;
 	slot->loopEnabled = loop;
 	slot->openedPending = false;
@@ -1346,6 +1365,9 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 				try {
 					const bool immediatePlay = (self->wantPlay && !self->paused);
 					self->prewarmPending = !immediatePlay;
+					if (immediatePlay && self->playRequestTick == 0) {
+						self->playRequestTick = GetTickCount64();
+					}
 					self->player->AutoPlay = immediatePlay;
 					self->player->IsLoopingEnabled = loop;
 					self->player->Volume = immediatePlay ? self->volume : 0.0;
@@ -1366,6 +1388,34 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	return true;
 }
 
+static void NudgeAllPlayingVideos(int deltaMs)
+{
+	if (deltaMs == 0) return;
+	EnsureLocks();
+	std::vector<std::shared_ptr<PlayerSlot>> slots;
+	EnterCriticalSection(&g_mapLock);
+	for (auto& kv : g_players) {
+		if (kv.second) slots.push_back(kv.second);
+	}
+	LeaveCriticalSection(&g_mapLock);
+
+	for (auto& slot : slots) {
+		EnterCriticalSection(&slot->cs);
+		if (!slot->closing && slot->isOpened && slot->wantPlay && !slot->paused) {
+			int64_t newPos = slot->cachedPosMs + (int64_t)deltaMs;
+			if (newPos < 0) newPos = 0;
+			if (slot->durationMs > 100 && newPos > slot->durationMs - 50) {
+				newPos = slot->durationMs - 50;
+			}
+			slot->cachedPosMs = newPos;
+			slot->cachedPosMsAtomic.store(newPos, std::memory_order_relaxed);
+			slot->hasPendingSeek = true;
+			slot->EnqueueCmdLocked(CMD_SEEK, newPos, 0.0);
+		}
+		LeaveCriticalSection(&slot->cs);
+	}
+}
+
 } // namespace hxvlc_uwp_native
 ')
 class UWPVideoBackend
@@ -1373,6 +1423,11 @@ class UWPVideoBackend
 	public static function warmupAsync():Void
 	{
 		untyped __cpp__('hxvlc_uwp_native::ReplenishWarmPoolAsync()');
+	}
+
+	public static function nudgeAllPlayingVideos(deltaMs:Int):Void
+	{
+		untyped __cpp__('hxvlc_uwp_native::NudgeAllPlayingVideos({0})', deltaMs);
 	}
 
 	public static function create():Int
@@ -1407,6 +1462,9 @@ class UWPVideoBackend
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
+		if (!slot->closing && !slot->isOpened && slot->playRequestTick == 0) {
+			slot->playRequestTick = GetTickCount64();
+		}
 		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
@@ -1425,6 +1483,7 @@ class UWPVideoBackend
 		if (!slot) return;
 		EnterCriticalSection(&slot->cs);
 		slot->paused = true;
+		slot->playRequestTick = 0;
 		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			if (slot->prewarmPending && slot->stageWriteSeq == 0) {
@@ -1445,6 +1504,9 @@ class UWPVideoBackend
 		slot->wantPlay = true;
 		slot->paused = false;
 		slot->prewarmPending = false;
+		if (!slot->closing && !slot->isOpened && slot->playRequestTick == 0) {
+			slot->playRequestTick = GetTickCount64();
+		}
 		slot->UpdateActiveCountLocked();
 		if (!slot->closing && slot->isOpened) {
 			slot->EnqueueCmdLocked(hxvlc_uwp_native::CMD_VOLUME, 0, slot->volume);
@@ -1460,6 +1522,7 @@ class UWPVideoBackend
 		EnterCriticalSection(&slot->cs);
 		slot->wantPlay = false;
 		slot->paused = false;
+		slot->playRequestTick = 0;
 		slot->cachedPosMs = 0;
 		slot->cachedPosMsAtomic.store(0, std::memory_order_relaxed);
 		slot->hasPendingSeek = false;
