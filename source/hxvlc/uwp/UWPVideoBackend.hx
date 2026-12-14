@@ -257,9 +257,10 @@ struct PlayerSlot {
 	CRITICAL_SECTION cs;
 	CRITICAL_SECTION bufLock;
 	Windows::Media::Playback::MediaPlayer^ player = nullptr;
+	Windows::Media::Core::MediaSource^ mediaSource = nullptr;
 	Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface^ winrtSurface = nullptr;
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> gpuTex;
-	Microsoft::WRL::ComPtr<ID3D11Texture2D> stageTex[2];
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> stageTex[3];
 	int stageReading = -1;
 	int stageLatestWritten = -1;
 	uint64_t stageWriteSeq = 0;
@@ -373,7 +374,7 @@ struct PlayerSlot {
 
 	bool EnsureSurfacesLocked(uint32_t w, uint32_t h) {
 		if (w == 0 || h == 0) return false;
-		if (winrtSurface != nullptr && gpuTex && stageTex[0] && stageTex[1] && videoW == w && videoH == h) {
+		if (winrtSurface != nullptr && gpuTex && stageTex[0] && stageTex[1] && stageTex[2] && videoW == w && videoH == h) {
 			return true;
 		}
 		EnsureD3D();
@@ -383,6 +384,7 @@ struct PlayerSlot {
 		gpuTex.Reset();
 		stageTex[0].Reset();
 		stageTex[1].Reset();
+		stageTex[2].Reset();
 		stageReading = -1;
 		stageLatestWritten = -1;
 		stageWriteSeq = 0;
@@ -406,9 +408,10 @@ struct PlayerSlot {
 		stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		HRESULT hr2 = SUCCEEDED(hr1) ? g_d3dDevice->CreateTexture2D(&stDesc, nullptr, &stageTex[0]) : hr1;
 		HRESULT hr3 = SUCCEEDED(hr2) ? g_d3dDevice->CreateTexture2D(&stDesc, nullptr, &stageTex[1]) : hr2;
+		HRESULT hr4 = SUCCEEDED(hr3) ? g_d3dDevice->CreateTexture2D(&stDesc, nullptr, &stageTex[2]) : hr3;
 		LeaveCriticalSection(&g_d3dLock);
 
-		if (FAILED(hr1) || FAILED(hr2) || FAILED(hr3) || !gpuTex || !stageTex[0] || !stageTex[1])
+		if (FAILED(hr1) || FAILED(hr2) || FAILED(hr3) || FAILED(hr4) || !gpuTex || !stageTex[0] || !stageTex[1] || !stageTex[2])
 			return false;
 
 		Microsoft::WRL::ComPtr<IDXGISurface> dxgiSurf;
@@ -457,28 +460,40 @@ struct PlayerSlot {
 			LeaveCriticalSection(&cs);
 			return false;
 		}
+		const bool needSurfInit = (winrtSurface == nullptr || !gpuTex || !stageTex[0] || !stageTex[1] || !stageTex[2] || videoW == 0 || videoH == 0);
 		try {
 			auto sess = mp->PlaybackSession;
 			if (sess != nullptr) {
 				cachedPosMs = sess->Position.Duration / 10000LL;
-				uint32_t w = sess->NaturalVideoWidth;
-				uint32_t h = sess->NaturalVideoHeight;
-				if (w > 0 && h > 0) {
-					ClampVideoDims(w, h, maxClampW, maxClampH);
-					if (w != videoW || h != videoH || winrtSurface == nullptr || !gpuTex || !stageTex[0] || !stageTex[1]) {
-						bool sizeChanged = (videoW != 0 && (w != videoW || h != videoH));
-						EnsureSurfacesLocked(w, h);
-						if (sizeChanged) {
-							openedPending = true;
-							openedPendingAtomic.store(true, std::memory_order_release);
+				cachedPosMsAtomic.store(cachedPosMs, std::memory_order_relaxed);
+				if (needSurfInit) {
+					uint32_t w = sess->NaturalVideoWidth;
+					uint32_t h = sess->NaturalVideoHeight;
+					if (w > 0 && h > 0) {
+						ClampVideoDims(w, h, maxClampW, maxClampH);
+						if (w != videoW || h != videoH || winrtSurface == nullptr || !gpuTex || !stageTex[0] || !stageTex[1] || !stageTex[2]) {
+							bool sizeChanged = (videoW != 0 && (w != videoW || h != videoH));
+							EnsureSurfacesLocked(w, h);
+							if (sizeChanged) {
+								openedPending = true;
+								openedPendingAtomic.store(true, std::memory_order_release);
+							}
 						}
 					}
-					cachedPosMsAtomic.store(cachedPosMs, std::memory_order_relaxed);
 				}
 			}
 		} catch (...) {}
 
-		writeIdx = (stageReading == 0) ? 1 : 0;
+		writeIdx = 0;
+		for (int i = 0; i < 3; ++i) {
+			if (i != stageReading && i != stageLatestWritten) {
+				writeIdx = i;
+				break;
+			}
+		}
+		if (writeIdx == stageReading) {
+			writeIdx = (stageReading == 0) ? 1 : 0;
+		}
 		surf = winrtSurface;
 		gpu = gpuTex;
 		stWrite = stageTex[writeIdx];
@@ -546,38 +561,126 @@ struct PlayerSlot {
 			pumpBuf.resize(needed);
 		}
 
-		bool mappedOk = false;
-		for (int attempt = 0; attempt < 5; ++attempt) {
+		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
+		D3D11_MAPPED_SUBRESOURCE mapped = {};
+		bool isMapped = false;
+		for (int attempt = 0; attempt < 8; ++attempt) {
 			if (closing) break;
 			HRESULT mapHr = E_FAIL;
 			EnterCriticalSection(&g_d3dLock);
 			if (g_d3dContext) {
-				D3D11_MAPPED_SUBRESOURCE mapped = {};
-				UINT mapFlags = (attempt < 4) ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0;
-				mapHr = g_d3dContext->Map(stRead.Get(), 0, D3D11_MAP_READ, mapFlags, &mapped);
+				mapHr = g_d3dContext->Map(stRead.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
 				if (SUCCEEDED(mapHr)) {
-					const uint32_t rowBytes = capW * 4u;
-					uint8_t* dst = pumpBuf.data();
-					const uint8_t* src = (const uint8_t*)mapped.pData;
-					if (mapped.RowPitch == rowBytes) {
-						memcpy(dst, src, needed);
-					} else {
-						for (uint32_t y = 0; y < capH; ++y) {
-							memcpy(dst + (size_t)y * rowBytes, src + (size_t)y * mapped.RowPitch, rowBytes);
-						}
-					}
-					g_d3dContext->Unmap(stRead.Get(), 0);
-					mappedOk = true;
+					isMapped = true;
 				}
 			}
 			LeaveCriticalSection(&g_d3dLock);
-			if (mappedOk || mapHr != DXGI_ERROR_WAS_STILL_DRAWING) break;
+			if (isMapped || mapHr != DXGI_ERROR_WAS_STILL_DRAWING) break;
 			Sleep(1);
+		}
+
+		bool mappedOk = false;
+		if (isMapped) {
+			if (!closing && mapped.pData != nullptr) {
+
+				const size_t pixels = needed >> 2;
+				if (expandLimitedRange && pixels > 0) {
+					size_t strideY = (capH >= 24u) ? (size_t)(capH / 24u) : 1u;
+					size_t strideX = (capW >= 24u) ? (size_t)(capW / 24u) : 1u;
+					size_t sampled = 0;
+					size_t deepBlack = 0;
+					const uint8_t* pBase = (const uint8_t*)mapped.pData;
+					for (uint32_t y = 0; y < capH; y += (uint32_t)strideY) {
+						const uint32_t* row32 = (const uint32_t*)(pBase + (size_t)y * mapped.RowPitch);
+						for (uint32_t x = 0; x < capW; x += (uint32_t)strideX) {
+							uint32_t px = row32[x];
+							if ((px & 0xFFu) < 10u && ((px >> 8) & 0xFFu) < 10u && ((px >> 16) & 0xFFu) < 10u) {
+								++deepBlack;
+							}
+							++sampled;
+						}
+					}
+					if (sampled >= 64u && (deepBlack * 50u) >= sampled) {
+						expandLimitedRange = false;
+					}
+				}
+
+				const uint32_t rowBytes = capW * 4u;
+				const uint8_t* srcBase = (const uint8_t*)mapped.pData;
+				uint8_t* dstBase = pumpBuf.data();
+				if (expandLimitedRange) {
+					const uint8_t* lut = g_studioToFullLut;
+					for (uint32_t y = 0; y < capH; ++y) {
+						const uint32_t* s32 = (const uint32_t*)(srcBase + (size_t)y * mapped.RowPitch);
+						uint32_t* d32 = (uint32_t*)(dstBase + (size_t)y * rowBytes);
+						if (swapNow) {
+							for (uint32_t x = 0; x < capW; ++x) {
+								uint32_t px = s32[x];
+								uint32_t b = lut[px & 0xFFu];
+								uint32_t g = lut[(px >> 8) & 0xFFu];
+								uint32_t r = lut[(px >> 16) & 0xFFu];
+								d32[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+							}
+						} else {
+							for (uint32_t x = 0; x < capW; ++x) {
+								uint32_t px = s32[x];
+								uint32_t b = lut[px & 0xFFu];
+								uint32_t g = lut[(px >> 8) & 0xFFu];
+								uint32_t r = lut[(px >> 16) & 0xFFu];
+								d32[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+							}
+						}
+					}
+				} else {
+					const size_t qwordsPerRow = rowBytes >> 3;
+					const bool hasTailPixel = (rowBytes & 4u) != 0;
+					for (uint32_t y = 0; y < capH; ++y) {
+						const uint8_t* sRow = srcBase + (size_t)y * mapped.RowPitch;
+						uint8_t* dRow = dstBase + (size_t)y * rowBytes;
+						const uint64_t* s64 = (const uint64_t*)sRow;
+						uint64_t* d64 = (uint64_t*)dRow;
+						if (swapNow) {
+							for (size_t i = 0; i < qwordsPerRow; ++i) {
+								uint64_t px64 = s64[i];
+								d64[i] = 0xFF000000FF000000ULL
+									| (px64 & 0x0000FF000000FF00ULL)
+									| ((px64 & 0x00FF000000FF0000ULL) >> 16)
+									| ((px64 & 0x000000FF000000FFULL) << 16);
+							}
+							if (hasTailPixel) {
+								const uint32_t* s32 = (const uint32_t*)sRow;
+								uint32_t* d32 = (uint32_t*)dRow;
+								uint32_t px = s32[capW - 1];
+								d32[capW - 1] = 0xFF000000u
+									| (px & 0x0000FF00u)
+									| ((px & 0x00FF0000u) >> 16)
+									| ((px & 0x000000FFu) << 16);
+							}
+						} else {
+							for (size_t i = 0; i < qwordsPerRow; ++i) {
+								d64[i] = s64[i] | 0xFF000000FF000000ULL;
+							}
+							if (hasTailPixel) {
+								const uint32_t* s32 = (const uint32_t*)sRow;
+								uint32_t* d32 = (uint32_t*)dRow;
+								d32[capW - 1] = s32[capW - 1] | 0xFF000000u;
+							}
+						}
+					}
+				}
+				mappedOk = true;
+			}
+
+			EnterCriticalSection(&g_d3dLock);
+			if (g_d3dContext) {
+				g_d3dContext->Unmap(stRead.Get(), 0);
+			}
+			LeaveCriticalSection(&g_d3dLock);
 		}
 
 		EnterCriticalSection(&cs);
 		stageReading = -1;
-		if (mappedOk && stageTex[readIdx].Get() == stRead.Get()) {
+		if (mappedOk && !closing && stageTex[readIdx].Get() == stRead.Get()) {
 			stageMappedSeq = seq;
 		} else {
 			mappedOk = false;
@@ -585,77 +688,6 @@ struct PlayerSlot {
 		LeaveCriticalSection(&cs);
 
 		if (!mappedOk) return;
-
-		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
-		size_t pixels = needed >> 2;
-		if (expandLimitedRange && pixels > 0) {
-			uint32_t* p32 = (uint32_t*)pumpBuf.data();
-			size_t step = (pixels >= 512u) ? (pixels >> 9) : 1u;
-			size_t sampled = 0;
-			size_t deepBlack = 0;
-			for (size_t i = 0; i < pixels; i += step) {
-				uint32_t px = p32[i];
-				if ((px & 0xFFu) < 10u && ((px >> 8) & 0xFFu) < 10u && ((px >> 16) & 0xFFu) < 10u) {
-					++deepBlack;
-				}
-				++sampled;
-			}
-			if (sampled >= 64u && (deepBlack * 50u) >= sampled) {
-				expandLimitedRange = false;
-			}
-		}
-
-		if (expandLimitedRange) {
-			const uint8_t* lut = g_studioToFullLut;
-			uint32_t* p32 = (uint32_t*)pumpBuf.data();
-			if (swapNow) {
-				for (size_t i = 0; i < pixels; ++i) {
-					uint32_t px = p32[i];
-					uint32_t b = lut[px & 0xFFu];
-					uint32_t g = lut[(px >> 8) & 0xFFu];
-					uint32_t r = lut[(px >> 16) & 0xFFu];
-					p32[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
-				}
-			} else {
-				for (size_t i = 0; i < pixels; ++i) {
-					uint32_t px = p32[i];
-					uint32_t b = lut[px & 0xFFu];
-					uint32_t g = lut[(px >> 8) & 0xFFu];
-					uint32_t r = lut[(px >> 16) & 0xFFu];
-					p32[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
-				}
-			}
-		} else {
-			uint64_t* p64 = (uint64_t*)pumpBuf.data();
-			size_t qwords = needed >> 3;
-			if (swapNow) {
-				for (size_t i = 0; i < qwords; ++i) {
-					uint64_t px64 = p64[i];
-					p64[i] = 0xFF000000FF000000ULL
-						| (px64 & 0x0000FF000000FF00ULL)
-						| ((px64 & 0x00FF000000FF0000ULL) >> 16)
-						| ((px64 & 0x000000FF000000FFULL) << 16);
-				}
-				if ((needed & 4u) != 0) {
-					uint32_t* p32 = (uint32_t*)pumpBuf.data();
-					size_t lastIdx = pixels - 1;
-					uint32_t px = p32[lastIdx];
-					p32[lastIdx] = 0xFF000000u
-						| (px & 0x0000FF00u)
-						| ((px & 0x00FF0000u) >> 16)
-						| ((px & 0x000000FFu) << 16);
-				}
-			} else {
-				for (size_t i = 0; i < qwords; ++i) {
-					p64[i] |= 0xFF000000FF000000ULL;
-				}
-				if ((needed & 4u) != 0) {
-					uint32_t* p32 = (uint32_t*)pumpBuf.data();
-					size_t lastIdx = pixels - 1;
-					p32[lastIdx] |= 0xFF000000u;
-				}
-			}
-		}
 
 		EnterCriticalSection(&bufLock);
 		int back = 1 - frontBuf;
@@ -675,11 +707,14 @@ struct PlayerSlot {
 		std::thread([self = selfShared]() mutable {
 			RoInitialize(RO_INIT_MULTITHREADED);
 			ULONGLONG lastStageTick = GetTickCount64();
+			ULONGLONG lastRealFrameTick = lastStageTick;
+			ULONGLONG lastStallKickTick = 0;
+			int64_t lastRealFramePosMs = -1;
 			uint64_t lastSeenWriteSeq = 0;
 			for (;;) {
 				HANDLE evt = self->frameEvent;
 				if (evt != nullptr) {
-					WaitForSingleObjectEx(evt, 33, FALSE);
+					WaitForSingleObjectEx(evt, 16, FALSE);
 				} else {
 					Sleep(16);
 				}
@@ -711,13 +746,15 @@ struct PlayerSlot {
 					if (self->stageWriteSeq != lastSeenWriteSeq) {
 						lastSeenWriteSeq = self->stageWriteSeq;
 						lastStageTick = GetTickCount64();
+						lastRealFrameTick = lastStageTick;
+						lastRealFramePosMs = self->cachedPosMs;
 					}
 					if (self->stageLatestWritten >= 0 && self->stageWriteSeq != self->stageMappedSeq) {
 						needMap = true;
 					}
 					if (mp != nullptr && self->isOpened && self->wantPlay && !self->paused) {
 						ULONGLONG nowTick = GetTickCount64();
-						if (nowTick - lastStageTick >= 100ULL) {
+						if (nowTick - lastStageTick >= 50ULL) {
 							shouldPollFallback = true;
 						}
 					}
@@ -790,16 +827,33 @@ struct PlayerSlot {
 
 				if (shouldPollFallback && mp != nullptr) {
 					bool isPlayingNow = false;
+					bool needKick = false;
 					try {
 						auto sess = mp->PlaybackSession;
 						if (sess != nullptr && sess->PlaybackState == Windows::Media::Playback::MediaPlaybackState::Playing) {
+							int64_t curPos = sess->Position.Duration / 10000LL;
 							EnterCriticalSection(&self->cs);
-							self->cachedPosMs = sess->Position.Duration / 10000LL;
-							self->cachedPosMsAtomic.store(self->cachedPosMs, std::memory_order_relaxed);
+							self->cachedPosMs = curPos;
+							self->cachedPosMsAtomic.store(curPos, std::memory_order_relaxed);
 							LeaveCriticalSection(&self->cs);
 							isPlayingNow = true;
+							ULONGLONG nowPoll = GetTickCount64();
+							if ((nowPoll - lastRealFrameTick) >= 350ULL &&
+								curPos > (lastRealFramePosMs + 250LL) &&
+								(nowPoll - lastStallKickTick) >= 1800ULL) {
+								needKick = true;
+								lastStallKickTick = nowPoll;
+							}
 						}
 					} catch (...) {}
+					if (needKick) {
+						try {
+							auto sess = mp->PlaybackSession;
+							if (sess != nullptr) {
+								sess->Position = sess->Position;
+							}
+						} catch (...) {}
+					}
 					lastStageTick = GetTickCount64();
 					if (isPlayingNow && self->CopyVideoFrameToStage(mp)) {
 						EnterCriticalSection(&self->cs);
@@ -813,6 +867,7 @@ struct PlayerSlot {
 					self->MapLatestStageToCpu();
 				}
 			}
+			std::vector<uint8_t>().swap(self->pumpBuf);
 		}).detach();
 	}
 
@@ -979,10 +1034,12 @@ static void DestroySlot(int id)
 	if (!slot) return;
 
 	Windows::Media::Playback::MediaPlayer^ mp = nullptr;
+	Windows::Media::Core::MediaSource^ mediaSrc = nullptr;
 	Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface^ surf = nullptr;
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> gpu;
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> st0;
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> st1;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> st2;
 	std::vector<uint8_t> pb0;
 	std::vector<uint8_t> pb1;
 	bool hadTokens = false;
@@ -999,6 +1056,8 @@ static void DestroySlot(int id)
 	slot->cmdQueue.clear();
 	mp = slot->player;
 	slot->player = nullptr;
+	mediaSrc = slot->mediaSource;
+	slot->mediaSource = nullptr;
 	hadTokens = slot->hasTokens;
 	slot->hasTokens = false;
 	surf = slot->winrtSurface;
@@ -1006,6 +1065,7 @@ static void DestroySlot(int id)
 	gpu.Swap(slot->gpuTex);
 	st0.Swap(slot->stageTex[0]);
 	st1.Swap(slot->stageTex[1]);
+	st2.Swap(slot->stageTex[2]);
 	slot->stageReading = -1;
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
@@ -1026,9 +1086,9 @@ static void DestroySlot(int id)
 		SetEvent(slot->frameEvent);
 	}
 
-	if (mp != nullptr || surf != nullptr || gpu || st0 || st1 || !pb0.empty() || !pb1.empty()) {
-		// Move all D3D11/COM/MediaPlayer/buffer teardown off main thread so closing videos causes zero frame drop
-		std::thread([mp, surf, gpu, st0, st1, pb0 = std::move(pb0), pb1 = std::move(pb1), hadTokens, tOpen, tFrame, tEnd, tFail]() mutable {
+	if (mp != nullptr || mediaSrc != nullptr || surf != nullptr || gpu || st0 || st1 || st2 || !pb0.empty() || !pb1.empty()) {
+		// Move all D3D11/COM/MediaPlayer/MediaSource/buffer teardown off main thread
+		std::thread([mp, mediaSrc, surf, gpu, st0, st1, st2, pb0 = std::move(pb0), pb1 = std::move(pb1), hadTokens, tOpen, tFrame, tEnd, tFail]() mutable {
 			try {
 				if (mp != nullptr) {
 					if (hadTokens) {
@@ -1040,6 +1100,9 @@ static void DestroySlot(int id)
 					mp->Pause();
 					mp->Source = nullptr;
 					delete mp;
+				}
+				if (mediaSrc != nullptr) {
+					delete mediaSrc;
 				}
 			} catch (...) {}
 		}).detach();
@@ -1259,6 +1322,7 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 			}
 		}
 
+		Windows::Media::Core::MediaSource^ prevSrc = nullptr;
 		EnterCriticalSection(&self->cs);
 		if (!self->closing && self->player != nullptr && self->loadGeneration == gen) {
 			if (mediaSrc != nullptr) {
@@ -1272,6 +1336,9 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 					self->player->IsLoopingEnabled = loop;
 					self->player->Volume = immediatePlay ? self->volume : 0.0;
 					self->player->Source = mediaSrc;
+					prevSrc = self->mediaSource;
+					self->mediaSource = mediaSrc;
+					mediaSrc = nullptr;
 					if (immediatePlay) {
 						self->player->Play();
 					}
@@ -1285,6 +1352,12 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 			}
 		}
 		LeaveCriticalSection(&self->cs);
+		if (prevSrc != nullptr) {
+			try { delete prevSrc; } catch (...) {}
+		}
+		if (mediaSrc != nullptr) {
+			try { delete mediaSrc; } catch (...) {}
+		}
 	}).detach();
 
 	return true;
@@ -1359,6 +1432,7 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 			mediaSrc = Windows::Media::Core::MediaSource::CreateFromStream(memStream, L"video/mp4");
 		} catch (...) {}
 
+		Windows::Media::Core::MediaSource^ prevSrc = nullptr;
 		EnterCriticalSection(&self->cs);
 		if (!self->closing && self->player != nullptr && self->loadGeneration == gen) {
 			if (mediaSrc != nullptr) {
@@ -1372,6 +1446,9 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 					self->player->IsLoopingEnabled = loop;
 					self->player->Volume = immediatePlay ? self->volume : 0.0;
 					self->player->Source = mediaSrc;
+					prevSrc = self->mediaSource;
+					self->mediaSource = mediaSrc;
+					mediaSrc = nullptr;
 					if (immediatePlay) self->player->Play();
 				} catch (...) {
 					self->failedPending = true;
@@ -1383,6 +1460,12 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 			}
 		}
 		LeaveCriticalSection(&self->cs);
+		if (prevSrc != nullptr) {
+			try { delete prevSrc; } catch (...) {}
+		}
+		if (mediaSrc != nullptr) {
+			try { delete mediaSrc; } catch (...) {}
+		}
 	}).detach();
 
 	return true;

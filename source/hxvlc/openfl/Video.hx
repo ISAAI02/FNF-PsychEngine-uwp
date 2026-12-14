@@ -1088,6 +1088,9 @@ class Video extends Bitmap
 	private static var uwpTexturePool:Array<{ctx:openfl.display3D.Context3D, w:Int, h:Int, tex:Texture}> = [];
 
 	@:noCompletion
+	private static var activeUwpVideos:Array<Video> = [];
+
+	@:noCompletion
 	private static var dummyEmptyBitmapData:Null<BitmapData> = null;
 
 	@:noCompletion
@@ -1108,7 +1111,7 @@ class Video extends Bitmap
 	@:noCompletion
 	private static function releaseUwpBytes(b:Null<Bytes>):Void
 	{
-		if (b != null && uwpBytesPool.length < 6)
+		if (b != null && uwpBytesPool.length < 2)
 		{
 			uwpBytesPool.push(b);
 		}
@@ -1143,7 +1146,7 @@ class Video extends Bitmap
 	{
 		if (tex == null)
 			return;
-		if (ctx != null && width > 0 && height > 0 && uwpTexturePool.length < 4)
+		if (ctx != null && width > 0 && height > 0 && uwpTexturePool.length < 2)
 		{
 			uwpTexturePool.push({ctx: ctx, w: width, h: height, tex: tex});
 			return;
@@ -1159,7 +1162,7 @@ class Video extends Bitmap
 		var bytesCount:Int = 0;
 		for (b in uwpBytesPool)
 			if (b != null && b.length == hdBytes) bytesCount++;
-		while (bytesCount < 2 && uwpBytesPool.length < 6)
+		while (bytesCount < 2 && uwpBytesPool.length < 2)
 		{
 			uwpBytesPool.push(Bytes.alloc(hdBytes));
 			bytesCount++;
@@ -1184,11 +1187,40 @@ class Video extends Bitmap
 				}
 				i--;
 			}
-			while (texCount < 2 && uwpTexturePool.length < 4)
+			while (texCount < 2 && uwpTexturePool.length < 2)
 			{
 				uwpTexturePool.push({ctx: ctx, w: 1280, h: 720, tex: new Texture(ctx, 1280, 720)});
 				texCount++;
 			}
+		}
+	}
+
+	public static function cleanupOrphanedVideos(clearPools:Bool = false):Void
+	{
+		if (activeUwpVideos.length > 0)
+		{
+			final snapshot:Array<Video> = activeUwpVideos.copy();
+			for (v in snapshot)
+			{
+				if (v != null && !v.disposed)
+				{
+					if (v.parent != null)
+						v.parent.removeChild(v);
+					v.dispose();
+				}
+			}
+			activeUwpVideos = [];
+		}
+
+		if (clearPools)
+		{
+			uwpBytesPool = [];
+			for (item in uwpTexturePool)
+			{
+				if (item != null && item.tex != null)
+					item.tex.dispose();
+			}
+			uwpTexturePool = [];
 		}
 	}
 
@@ -1203,6 +1235,7 @@ class Video extends Bitmap
 			dummyEmptyBitmapData = new BitmapData(1, 1, true, 0x00000000);
 		super(dummyEmptyBitmapData, NEVER, smoothing);
 
+		activeUwpVideos.push(this);
 		uwpId = UWPVideoBackend.create();
 
 		if (Lib.current != null && Lib.current.stage != null)
@@ -1391,6 +1424,29 @@ class Video extends Bitmap
 
 		disposed = true;
 		hasVideoFrame = false;
+		activeUwpVideos.remove(this);
+
+		onOpening.removeAll();
+		onPlaying.removeAll();
+		onStopped.removeAll();
+		onPaused.removeAll();
+		onEndReached.removeAll();
+		onEncounteredError.removeAll();
+		onESAdded.removeAll();
+		onESDeleted.removeAll();
+		onESSelected.removeAll();
+		onCorked.removeAll();
+		onUncorked.removeAll();
+		onTimeChanged.removeAll();
+		onPositionChanged.removeAll();
+		onLengthChanged.removeAll();
+		onMediaChanged.removeAll();
+		onMediaMetaChanged.removeAll();
+		onMediaParsedChanged.removeAll();
+		onMediaSubItemAdded.removeAll();
+		onMediaDurationChanged.removeAll();
+		onMediaSubItemTreeAdded.removeAll();
+		onFormatSetup.removeAll();
 
 		if (Lib.current != null && Lib.current.stage != null)
 		{

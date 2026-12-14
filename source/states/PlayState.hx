@@ -3490,6 +3490,9 @@ class PlayState extends MusicBeatState
 			videoCutscene.destroy();
 			videoCutscene = null;
 		}
+		#if (winrt && hxvlc)
+		hxvlc.openfl.Video.cleanupOrphanedVideos(nextReloadAll);
+		#end
 		#end
 
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
