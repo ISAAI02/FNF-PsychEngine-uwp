@@ -1016,6 +1016,7 @@ class Paths
 			else
 			{
 				_modFilesLower.set(lower, true);
+				_modTextCache.remove(lower);
 			}
 			var slashIdx:Int = norm.lastIndexOf('/');
 			if (slashIdx > 0)
@@ -1060,21 +1061,54 @@ class Paths
 		#end
 	}
 
-	public static function preindexActiveModVideos():Void
+	public static function preindexActiveModAssets():Void
 	{
 		#if (winrt && MODS_ALLOWED)
 		if (!_modRamReady)
 			return;
 		try
 		{
+			var roots:Array<String> = [];
 			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-				readDirectory(mods(Mods.currentModDirectory + '/videos'));
+				roots.push(mods(Mods.currentModDirectory));
 			for (mod in Mods.getGlobalMods())
-				readDirectory(mods(mod + '/videos'));
-			readDirectory(mods('videos'));
+				roots.push(mods(mod));
+			roots.push(mods());
+
+			var subDirs:Array<String> = [
+				'images', 'sounds', 'music', 'songs',
+				'scripts', 'stages', 'shaders', 'videos',
+				'custom_events', 'custom_notetypes', 'data', 'fonts'
+			];
+
+			function walkSubDir(dir:String, depth:Int):Void
+			{
+				if (depth > 4 || !fastIsDirectory(dir))
+					return;
+				for (entry in readDirectory(dir))
+				{
+					var child:String = dir + '/' + entry;
+					if (fastIsDirectory(child))
+						walkSubDir(child, depth + 1);
+				}
+			}
+
+			for (root in roots)
+			{
+				if (root == null || root.length == 0) continue;
+				var cleanRoot:String = haxe.io.Path.removeTrailingSlashes(root.replace('\\', '/'));
+				if (!fastIsDirectory(cleanRoot)) continue;
+				for (sub in subDirs)
+					walkSubDir(cleanRoot + '/' + sub, 0);
+			}
 		}
 		catch (e:Dynamic) {}
 		#end
+	}
+
+	public static function preindexActiveModVideos():Void
+	{
+		preindexActiveModAssets();
 	}
 
 	public static function fastIsDirectory(path:String):Bool
@@ -1157,13 +1191,13 @@ class Paths
 		if(spriteJson != null)
 		{
 			changedAtlasJson = true;
-			spriteJson = File.getContent(spriteJson);
+			spriteJson = getCachedText(cast spriteJson);
 		}
 
 		if(animationJson != null) 
 		{
 			changedAnimJson = true;
-			animationJson = File.getContent(animationJson);
+			animationJson = getCachedText(cast animationJson);
 		}
 
 		// is folder or image path

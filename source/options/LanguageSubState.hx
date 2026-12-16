@@ -37,7 +37,7 @@ class LanguageSubState extends MusicBeatSubstate
 					{
 						var path:String = '$directory/$file';
 						#if MODS_ALLOWED 
-						var txt:String = File.getContent(path);
+						var txt:String = Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path);
 						#else
 						var txt:String = Assets.getText(path);
 						#end

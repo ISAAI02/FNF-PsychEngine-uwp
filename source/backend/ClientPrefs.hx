@@ -21,7 +21,7 @@ import states.TitleState;
 	public var gameOverVibration:Bool = #if winrt true #else false #end;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 0.75;
-	public var gripVibrationIntensity:Float = 0.8;
+	public var gripVibrationIntensity:Float = 1.0;
 	public var fps120:Bool = false;
 	public var fpsRework:Bool = false;
 	

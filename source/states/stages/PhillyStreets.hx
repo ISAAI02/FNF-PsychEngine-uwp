@@ -395,7 +395,7 @@ class PhillyStreets extends BaseStage
 		else
 			abot.lookLeft();
 
-		if(finishInstantly) abot.eyes.anim.curFrame = abot.eyes.anim.length - 1;
+		if(finishInstantly && abot != null && abot.eyes != null && abot.eyes.anim != null && abot.eyes.anim.length > 0) abot.eyes.anim.curFrame = abot.eyes.anim.length - 1;
 	}
 
 	override function startSong()

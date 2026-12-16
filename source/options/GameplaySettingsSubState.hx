@@ -63,7 +63,7 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 			'hapticsMode',
 			STRING,
 			['All', 'Notes Only', 'None']);
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.07, 0.9, 1.0, true);
+		option.onChange = () -> { if (ClientPrefs.data.hapticsMode != 'None') HapticUtil.vibrateNoteHitPreview(); };
 		addOption(option);
 
 		var option:Option = new Option('Trigger Haptics Intensity',
@@ -75,11 +75,11 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		option.maxValue = 1.0;
 		option.changeValue = 0.05;
 		option.decimals = 2;
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.08, 1.0, 1.0, true);
+		option.onChange = () -> HapticUtil.vibrateNoteHitPreview();
 		addOption(option);
 
 		var option:Option = new Option('Back Motors Intensity',
-			'Adjusts the bottom/back grip motor vibration strength for vibrate() & Game Over (0.0 = off, 1.0 = max; default 0.80).',
+			'Adjusts the bottom/back grip motor vibration strength for vibrate() & Game Over (0.0 = off, 1.0 = max; default 1.00).',
 			'gripVibrationIntensity',
 			FLOAT);
 		option.scrollSpeed = 0.6;

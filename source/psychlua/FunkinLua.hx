@@ -1586,7 +1586,23 @@ class FunkinLua {
 			var isString:Bool = !Paths.fastExists(scriptName);
 			var result:Dynamic = null;
 			if(!isString)
+			{
+				#if winrt
+				var cachedLua:String = Paths.getCachedText(scriptName);
+				if (cachedLua != null)
+				{
+					if (cachedLua.length >= 1 && cachedLua.charCodeAt(0) == 0xFEFF)
+						cachedLua = cachedLua.substr(1);
+					else if (cachedLua.length >= 3 && cachedLua.charCodeAt(0) == 0xEF && cachedLua.charCodeAt(1) == 0xBB && cachedLua.charCodeAt(2) == 0xBF)
+						cachedLua = cachedLua.substr(3);
+					result = LuaL.dostring(lua, cachedLua);
+				}
+				else
+					result = LuaL.dofile(lua, scriptName);
+				#else
 				result = LuaL.dofile(lua, scriptName);
+				#end
+			}
 			else
 				result = LuaL.dostring(lua, scriptName);
 

@@ -238,7 +238,7 @@ static void TriggerTriggerVibration(double periodSec, double durationSec, double
 	const double trigAmp = Clamp01(amp * (0.90 + 0.15 * sharp));
 
 	EnterCriticalSection(&g_cs);
-	ConfigureChannelLocked(g_trigChan, periodSec, durationSec, trigAmp, trigAmp, 28, 34);
+	ConfigureChannelLocked(g_trigChan, periodSec, durationSec, trigAmp, trigAmp, 45, 48);
 	g_cmdSeq++;
 	LeaveCriticalSection(&g_cs);
 	WakeConditionVariable(&g_cv);
@@ -293,8 +293,8 @@ class HapticUtil
 	public static inline var DEFAULT_VIBRATION_SHARPNESS:Float = 0.5;
 	public static inline var MAX_VIBRATION_AMPLITUDE:Float = 1.0;
 
-	public static inline var DEFAULT_NOTE_HIT_DURATION:Float = 0.01;
-	public static inline var DEFAULT_NOTE_HIT_AMPLITUDE:Float = 0.25;
+	public static inline var DEFAULT_NOTE_HIT_DURATION:Float = 0.048;
+	public static inline var DEFAULT_NOTE_HIT_AMPLITUDE:Float = 0.95;
 	public static inline var DEFAULT_NOTE_HIT_SHARPNESS:Float = 1.0;
 
 	public static var amplitudeTween:FlxTween = null;
@@ -453,9 +453,9 @@ class HapticUtil
 	{
 		if (_queuedNoteHits > 0)
 		{
-			var stackedAmplitude:Float = FlxMath.bound(0.85 + 0.15 * (_queuedNoteHits - 1), 0.0, MAX_VIBRATION_AMPLITUDE);
+			var stackedAmplitude:Float = FlxMath.bound(0.95 + 0.05 * (_queuedNoteHits - 1), 0.0, MAX_VIBRATION_AMPLITUDE);
 			_queuedNoteHits = 0;
-			_holdTimer = 0.035;
+			_holdTimer = 0.045;
 			vibrate(0.0, DEFAULT_NOTE_HIT_DURATION, stackedAmplitude, DEFAULT_NOTE_HIT_SHARPNESS, true);
 		}
 		else if (holdingSustain)
@@ -463,14 +463,26 @@ class HapticUtil
 			_holdTimer -= elapsed;
 			if (_holdTimer <= 0.0)
 			{
-				_holdTimer = 0.04;
-				vibrate(0.0, 0.015, 0.42, 0.65, true);
+				_holdTimer = 0.045;
+				vibrate(0.0, 0.032, 0.55, 0.75, true);
 			}
 		}
 		else
 		{
 			_holdTimer = 0.0;
 		}
+	}
+
+	/**
+	 * Previews the exact single-note LT/RT trigger hit feel using the current hapticsIntensity (even if hapticsMode is None).
+	 */
+	public static function vibrateNoteHitPreview():Void
+	{
+		#if (FEATURE_HAPTICS || winrt)
+		if (ClientPrefs.data != null && ClientPrefs.data.hapticsIntensity <= 0.0)
+			return;
+		vibrate(0.0, DEFAULT_NOTE_HIT_DURATION, DEFAULT_NOTE_HIT_AMPLITUDE, DEFAULT_NOTE_HIT_SHARPNESS, true, true);
+		#end
 	}
 
 	public static inline function resetNoteHits():Void
@@ -518,7 +530,7 @@ class HapticUtil
 		if (!_initialized)
 			init();
 
-		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.gripVibrationIntensity : 0.8;
+		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.gripVibrationIntensity : 1.0;
 		if (forceMinIntensity && rawIntensity <= 0.0)
 			rawIntensity = 1.0;
 

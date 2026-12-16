@@ -164,9 +164,9 @@ class MobileData
 
 		// 2. Override or extend with external/modded files on disk if present
 		#if (MODS_ALLOWED && !winrt)
-		if (FileSystem.exists(folder) && FileSystem.isDirectory(folder))
+		if (Paths.fastExists(folder) && Paths.fastIsDirectory(folder))
 		{
-			for (file in FileSystem.readDirectory(folder))
+			for (file in Paths.readDirectory(folder))
 			{
 				var fileWithNoLib:String = file.contains(':') ? file.split(':')[1] : file;
 				if (Path.extension(fileWithNoLib).toLowerCase() == 'json')
@@ -174,9 +174,9 @@ class MobileData
 					var fullPath:String = Path.join([folder, Path.withoutDirectory(file)]);
 					try
 					{
-						if (FileSystem.exists(fullPath) && !FileSystem.isDirectory(fullPath))
+						if (Paths.fastExists(fullPath) && !Paths.fastIsDirectory(fullPath))
 						{
-							var str:String = File.getContent(fullPath);
+							var str:String = Paths.getCachedText(fullPath);
 							if (str != null && str.trim().length > 0)
 							{
 								var json:TouchButtonsData = cast Json.parse(str);

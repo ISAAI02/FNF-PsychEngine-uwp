@@ -150,7 +150,7 @@ class HScript extends Iris
 		// Some very commonly used classes
 		set('Type', Type);
 		#if sys
-		set('File', File);
+		set('File', CustomFile);
 		set('FileSystem', CustomFileSystem);
 		#end
 		set('FlxG', flixel.FlxG);
@@ -508,8 +508,11 @@ class HScript extends Iris
 				{
 					#if sys
 					var fsClass:Dynamic = sys.FileSystem;
+					var fileClass:Dynamic = sys.io.File;
 					if (c == fsClass)
 						c = CustomFileSystem;
+					else if (c == fileClass)
+						c = CustomFile;
 					#end
 					funk.hscript.set(libName, c);
 				}
@@ -631,6 +634,41 @@ class CustomFlxColor {
 }
 
 #if sys
+class CustomFile {
+	public static function getContent(path:String):String
+		return Paths.getCachedText(path);
+
+	public static function getBytes(path:String):haxe.io.Bytes
+		return sys.io.File.getBytes(path);
+
+	public static function saveContent(path:String, content:String):Void {
+		sys.io.File.saveContent(path, content);
+		Paths.noteModPathChanged(path, true, false);
+	}
+
+	public static function saveBytes(path:String, bytes:haxe.io.Bytes):Void {
+		sys.io.File.saveBytes(path, bytes);
+		Paths.noteModPathChanged(path, true, false);
+	}
+
+	public static function copy(srcPath:String, dstPath:String):Void {
+		sys.io.File.copy(srcPath, dstPath);
+		Paths.noteModPathChanged(dstPath, true, false);
+	}
+
+	public static function read(path:String, binary:Bool = true):sys.io.FileInput
+		return sys.io.File.read(path, binary);
+
+	public static function write(path:String, binary:Bool = true):sys.io.FileOutput
+		return sys.io.File.write(path, binary);
+
+	public static function append(path:String, binary:Bool = true):sys.io.FileOutput
+		return sys.io.File.append(path, binary);
+
+	public static function update(path:String, binary:Bool = true):sys.io.FileOutput
+		return sys.io.File.update(path, binary);
+}
+
 class CustomFileSystem {
 	public static function exists(path:String):Bool
 		return Paths.fastExists(path);
@@ -697,7 +735,9 @@ class CustomInterp extends crowplexus.hscript.Interp
 	inline function unwrapSystemAlias(v:Dynamic):Dynamic {
 		#if sys
 		var fsClass:Dynamic = sys.FileSystem;
+		var fileClass:Dynamic = sys.io.File;
 		if (v == fsClass) return CustomFileSystem;
+		if (v == fileClass) return CustomFile;
 		#end
 		return v;
 	}

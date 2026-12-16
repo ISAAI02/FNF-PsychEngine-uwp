@@ -100,7 +100,7 @@ class MobileOptionsSubState extends BaseOptionsMenu
 		option.maxValue = 1.0;
 		option.changeValue = 0.1;
 		option.decimals = 1;
-		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.7, 0.8, true);
+		option.onChange = () -> HapticUtil.vibrateNoteHitPreview();
 		addOption(option);
 
 		super();
