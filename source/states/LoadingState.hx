@@ -259,10 +259,6 @@ class LoadingState extends MusicBeatState
 					}
 					else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
 				}
-				else if (!finishedLoading)
-				{
-					pumpPendingBitmapsToGPU(2);
-				}
 				final rawLoadPct:Float = (!initialThreadCompleted && loadMax <= 0) ? 0.0 : ((loadMax > 0) ? (loaded / loadMax) : 1.0);
 				#if winrt
 				intendedPercent = hadUsbSongSyncThisLoad ? (0.70 + 0.30 * rawLoadPct) : rawLoadPct;
@@ -1085,6 +1081,10 @@ class LoadingState extends MusicBeatState
 			}
 			else
 			{
+				mutex.acquire();
+				if (!Paths.localTrackedAssets.contains(requestKey))
+					Paths.localTrackedAssets.push(requestKey);
+				mutex.release();
 				return existingGraphic.bitmap;
 			}
 		}

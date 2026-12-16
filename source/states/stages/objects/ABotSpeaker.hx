@@ -18,7 +18,7 @@ class ABotSpeaker extends FlxSpriteGroup
 
 	#if funkin.vis
 	var analyzer:SpectralAnalyzer;
-	@:noCompletion var _analyzerSource:Dynamic = null;
+	private var _analyzerSource:Dynamic = null;
 	#end
 	var volumes:Array<Float> = [];
 
@@ -36,6 +36,14 @@ class ABotSpeaker extends FlxSpriteGroup
 	{
 		super(x, y);
 
+		var prevLevel:String = Paths.currentLevel;
+		var switchedLevel:Bool = false;
+		if (!Paths.fileExists('images/abot/stereoBG.png', IMAGE))
+		{
+			switchedLevel = true;
+			Paths.setCurrentLevel('weekend1');
+		}
+
 		var antialias = ClientPrefs.data.antialiasing;
 
 		bg = new FlxSprite(90, 20).loadGraphic(Paths.image('abot/stereoBG'));
@@ -51,14 +59,11 @@ class ABotSpeaker extends FlxSpriteGroup
 			vizX += VIZ_POS_X[i-1];
 			vizY += VIZ_POS_Y[i-1];
 			var viz:FlxSprite = new FlxSprite(vizX + 140, vizY + 74);
-			if (vizFrames != null)
-			{
-				viz.frames = vizFrames;
-				viz.animation.addByPrefix('VIZ', 'viz$i', 0);
-				viz.animation.play('VIZ', true);
-				if (viz.animation.curAnim != null)
-					viz.animation.curAnim.finish(); //make it go to the lowest point
-			}
+			viz.frames = vizFrames;
+			viz.animation.addByPrefix('VIZ', 'viz$i', 0);
+			viz.animation.play('VIZ', true);
+			if (viz.animation.curAnim != null)
+				viz.animation.curAnim.finish(); //make it go to the lowest point
 			viz.antialiasing = antialias;
 			vizSprites.push(viz);
 			viz.updateHitbox();
@@ -73,27 +78,30 @@ class ABotSpeaker extends FlxSpriteGroup
 
 		eyes = new FlxAnimate(-10, 230);
 		Paths.loadAnimateAtlas(eyes, 'abot/systemEyes');
-		if (eyes.anim != null)
+		eyes.anim.addBySymbolIndices('lookleft', 'a bot eyes lookin', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], 24, false);
+		eyes.anim.addBySymbolIndices('lookright', 'a bot eyes lookin', [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35], 24, false);
+		if (eyes.anim != null && eyes.anim.symbolDictionary != null)
 		{
-			eyes.anim.addBySymbolIndices('lookleft', 'a bot eyes lookin', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], 24, false);
-			eyes.anim.addBySymbolIndices('lookright', 'a bot eyes lookin', [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35], 24, false);
 			eyes.anim.play('lookright', true);
-			if (eyes.anim.length > 0)
+			if (eyes.anim.curSymbol != null && eyes.anim.length > 0)
 				eyes.anim.curFrame = eyes.anim.length - 1;
 		}
 		add(eyes);
 
 		speaker = new FlxAnimate(-65, -10);
 		Paths.loadAnimateAtlas(speaker, 'abot/abotSystem');
-		if (speaker.anim != null)
+		speaker.anim.addBySymbol('anim', 'Abot System', 24, false);
+		if (speaker.anim != null && speaker.anim.symbolDictionary != null)
 		{
-			speaker.anim.addBySymbol('anim', 'Abot System', 24, false);
 			speaker.anim.play('anim', true);
-			if (speaker.anim.length > 0)
+			if (speaker.anim.curSymbol != null && speaker.anim.length > 0)
 				speaker.anim.curFrame = speaker.anim.length - 1;
 		}
 		speaker.antialiasing = antialias;
 		add(speaker);
+
+		if (switchedLevel)
+			Paths.currentLevel = prevLevel;
 	}
 
 	#if funkin.vis
@@ -102,32 +110,22 @@ class ABotSpeaker extends FlxSpriteGroup
 	override function update(elapsed:Float):Void
 	{
 		super.update(elapsed);
-		if(snd == null || !snd.playing) return;
 
 		@:privateAccess
-		var src = (snd._channel != null) ? snd._channel.__audioSource : null;
-		var buf = (src != null) ? src.buffer : null;
-		if (src == null || buf == null || buf.data == null || buf.channels <= 0 || buf.sampleRate <= 0 || buf.bitsPerSample <= 0)
 		{
-			analyzer = null;
-			_analyzerSource = null;
-			return;
+			if(snd == null || !snd.playing || snd._channel == null || snd._channel.__audioSource == null
+				|| snd._channel.__audioSource.buffer == null || snd._channel.__audioSource.buffer.data == null
+				|| snd._channel.__audioSource.buffer.data.length <= 0)
+				return;
+
+			if (snd._channel.__audioSource != _analyzerSource)
+				initAnalyzer();
 		}
 
-		if (analyzer == null || _analyzerSource != src)
-		{
-			initAnalyzer();
-			if (analyzer == null) return;
-		}
-
-		final bytesPerSample:Int = Std.int(buf.bitsPerSample / 8);
-		final frameBytes:Int = buf.channels * bytesPerSample;
-		final dataLen:Int = buf.data.length;
-		final curMs:Float = src.currentTime;
-		if (frameBytes <= 0 || dataLen <= 0 || curMs < 0 || snd.time < 0 || snd.length <= 0 || snd.time >= snd.length - 50)
-			return;
-		final sampleIdx:Float = (curMs / 1000.0) * buf.sampleRate;
-		if ((sampleIdx + analyzer.fftN + 16) * frameBytes >= dataLen)
+		// Protect x86_64 MSVC from Std.int(NaN) -> INT_MIN (-2147483648) in LimeAudioClip.get_currentFrame()
+		if(analyzer == null || FlxG.sound.music == null || !FlxG.sound.music.playing
+			|| FlxG.sound.music.length <= 0 || Math.isNaN(FlxG.sound.music.time) || Math.isNaN(FlxG.sound.music.length)
+			|| FlxG.sound.music.time < 0 || FlxG.sound.music.time >= FlxG.sound.music.length - 40)
 			return;
 
 		try
@@ -146,16 +144,16 @@ class ABotSpeaker extends FlxSpriteGroup
 			if (levels[i] == null || Math.isNaN(levels[i].value)) continue;
 			var animFrame:Int = Math.round(levels[i].value * 5);
 			animFrame = Std.int(Math.abs(FlxMath.bound(animFrame, 0, 5) - 5)); // shitty dumbass flip, cuz dave got da shit backwards lol!
-
+		
 			if (vizSprites[i] != null && vizSprites[i].animation != null && vizSprites[i].animation.curAnim != null)
 				vizSprites[i].animation.curAnim.curFrame = animFrame;
 			levelMax = Std.int(Math.max(levelMax, 5 - animFrame));
 		}
 
-		if(levelMax >= 4 && speaker != null && speaker.anim != null)
+		if(levelMax >= 4)
 		{
 			//trace(levelMax);
-			if(oldLevelMax <= levelMax && (levelMax >= 5 || speaker.anim.curFrame >= 3))
+			if(oldLevelMax <= levelMax && speaker != null && speaker.anim != null && speaker.anim.curSymbol != null && (levelMax >= 5 || speaker.anim.curFrame >= 3))
 				beatHit();
 		}
 	}
@@ -163,7 +161,7 @@ class ABotSpeaker extends FlxSpriteGroup
 
 	public function beatHit()
 	{
-		if (speaker != null && speaker.anim != null)
+		if (speaker != null && speaker.anim != null && speaker.anim.curSymbol != null)
 			speaker.anim.play('anim', true);
 	}
 
@@ -173,16 +171,19 @@ class ABotSpeaker extends FlxSpriteGroup
 		@:privateAccess
 		try
 		{
-			var src = (snd != null && snd._channel != null) ? snd._channel.__audioSource : null;
-			if (src == null || src.buffer == null || src.buffer.data == null
-				|| src.buffer.channels <= 0 || src.buffer.sampleRate <= 0 || src.buffer.bitsPerSample <= 0)
+			if (snd == null || snd._channel == null || snd._channel.__audioSource == null
+				|| snd._channel.__audioSource.buffer == null || snd._channel.__audioSource.buffer.data == null
+				|| snd._channel.__audioSource.buffer.data.length <= 0
+				|| snd._channel.__audioSource.buffer.bitsPerSample <= 0
+				|| snd._channel.__audioSource.buffer.channels <= 0
+				|| snd._channel.__audioSource.buffer.sampleRate <= 0)
 			{
 				analyzer = null;
 				_analyzerSource = null;
 				return;
 			}
-			analyzer = new SpectralAnalyzer(src, 7, 0.1, 40);
-			_analyzerSource = src;
+			_analyzerSource = snd._channel.__audioSource;
+			analyzer = new SpectralAnalyzer(snd._channel.__audioSource, 7, 0.1, 40);
 		
 			#if !web
 			// On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
@@ -201,23 +202,14 @@ class ABotSpeaker extends FlxSpriteGroup
 	var lookingAtRight:Bool = true;
 	public function lookLeft()
 	{
-		if(lookingAtRight && eyes != null && eyes.anim != null) eyes.anim.play('lookleft', true);
+		if(lookingAtRight && eyes != null && eyes.anim != null && eyes.anim.curSymbol != null)
+			eyes.anim.play('lookleft', true);
 		lookingAtRight = false;
 	}
 	public function lookRight()
 	{
-		if(!lookingAtRight && eyes != null && eyes.anim != null) eyes.anim.play('lookright', true);
+		if(!lookingAtRight && eyes != null && eyes.anim != null && eyes.anim.curSymbol != null)
+			eyes.anim.play('lookright', true);
 		lookingAtRight = true;
-	}
-
-	override public function destroy():Void
-	{
-		#if funkin.vis
-		analyzer = null;
-		_analyzerSource = null;
-		levels = null;
-		#end
-		snd = null;
-		super.destroy();
 	}
 }

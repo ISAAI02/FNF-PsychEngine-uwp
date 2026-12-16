@@ -6,6 +6,7 @@ import flxanimate.frames.FlxAnimateFrames;
 import flxanimate.data.AnimationData;
 import flxanimate.FlxAnimate as OriginalFlxAnimate;
 
+@:access(openfl.geom.Rectangle)
 class PsychFlxAnimate extends OriginalFlxAnimate
 {
 	public function loadAtlasEx(img:FlxGraphicAsset, pathOrStr:String = null, myJson:Dynamic = null)
@@ -17,11 +18,20 @@ class PsychFlxAnimate extends OriginalFlxAnimate
 			if(trimmedJson.length >= 5 && trimmedJson.substr(trimmedJson.length - 5).toLowerCase() == '.json')
 				myJson = Paths.getCachedText(myJson); //is a path
 			if(myJson != null)
-				animJson = cast haxe.Json.parse(_removeBOM(myJson));
+			{
+				try
+				{
+					animJson = cast haxe.Json.parse(_removeBOM(myJson));
+				}
+				catch (e:Dynamic)
+				{
+					return;
+				}
+			}
 		}
 		else if(myJson != null) animJson = cast myJson;
 
-		if(pathOrStr == null) return;
+		if(img == null || pathOrStr == null) return;
 
 		var isXml:Null<Bool> = null;
 		var myData:Dynamic = pathOrStr;
@@ -29,71 +39,109 @@ class PsychFlxAnimate extends OriginalFlxAnimate
 		var trimmed:String = pathOrStr.trim();
 		trimmed = trimmed.length >= 5 ? trimmed.substr(trimmed.length - 5).toLowerCase() : trimmed.toLowerCase();
 
-		if(trimmed == '.json') //Path is json
+		try
 		{
-			myData = Paths.getCachedText(pathOrStr);
-			isXml = false;
+			if(trimmed == '.json') //Path is json
+			{
+				myData = Paths.getCachedText(pathOrStr);
+				isXml = false;
+			}
+			else if (trimmed.length >= 4 && trimmed.substr(trimmed.length - 4) == '.xml') //Path is xml
+			{
+				myData = Paths.getCachedText(pathOrStr);
+				isXml = true;
+			}
+			if(myData == null) return;
+			myData = _removeBOM(myData);
+
+			// Automatic if everything else fails
+			switch(isXml)
+			{
+				case true:
+					myData = Xml.parse(myData);
+				case false:
+					myData = haxe.Json.parse(myData);
+				case null:
+					try
+					{
+						myData = haxe.Json.parse(myData);
+						isXml = false;
+						//trace('JSON parsed successfully!');
+					}
+					catch(e)
+					{
+						myData = Xml.parse(myData);
+						isXml = true;
+						//trace('XML parsed successfully!');
+					}
+			}
 		}
-		else if (trimmed.length >= 4 && trimmed.substr(trimmed.length - 4) == '.xml') //Path is xml
+		catch (e:Dynamic)
 		{
-			myData = Paths.getCachedText(pathOrStr);
-			isXml = true;
+			return;
 		}
 		if(myData == null) return;
-		myData = _removeBOM(myData);
 
-		// Automatic if everything else fails
-		switch(isXml)
+		if(anim != null && animJson != null)
 		{
-			case true:
-				myData = Xml.parse(myData);
-			case false:
-				myData = haxe.Json.parse(myData);
-			case null:
-				try
-				{
-					myData = haxe.Json.parse(myData);
-					isXml = false;
-					//trace('JSON parsed successfully!');
-				}
-				catch(e)
-				{
-					myData = Xml.parse(myData);
-					isXml = true;
-					//trace('XML parsed successfully!');
-				}
+			anim._loadAtlas(animJson);
+			#if winrt
+			if (anim.metadata != null)
+				anim.metadata.skipFilters = true;
+			#end
 		}
-
-		if(anim != null && animJson != null) anim._loadAtlas(animJson);
 		if(!isXml) frames = FlxAnimateFrames.fromSpriteMap(cast myData, img);
 		else frames = FlxAnimateFrames.fromSparrow(cast myData, img);
 		if(anim != null && anim.curInstance != null && anim.curInstance.symbol != null)
 			origin = anim.curInstance.symbol.transformationPoint;
 	}
 
+	public override function updateAnimation(elapsed:Float)
+	{
+		if(anim == null || anim.curInstance == null || anim.curSymbol == null) return;
+		if(anim.framerate <= 0 || Math.isNaN(anim.framerate)) return;
+		super.updateAnimation(elapsed);
+	}
+
 	override function draw()
 	{
-		if(anim.curInstance == null || anim.curSymbol == null) return;
+		if(anim == null || frames == null || anim.curInstance == null || anim.curSymbol == null || anim.metadata == null || anim.symbolDictionary == null) return;
 		super.draw();
 	}
 
 	override function destroy()
 	{
-		try
+		if(anim != null)
 		{
-			super.destroy();
-		}
-		catch(e:haxe.Exception)
-		{
-			if(anim != null)
+			anim.isPlaying = false;
+			anim.curInstance = FlxDestroyUtil.destroy(anim.curInstance);
+			anim.stageInstance = FlxDestroyUtil.destroy(anim.stageInstance);
+			if(anim.metadata != null)
 			{
-				anim.curInstance = FlxDestroyUtil.destroy(anim.curInstance);
-				anim.stageInstance = FlxDestroyUtil.destroy(anim.stageInstance);
-				//anim.metadata = FlxDestroyUtil.destroy(anim.metadata);
-				if(anim.metadata != null) anim.metadata.destroy();
+				anim.metadata.destroy();
+				anim.metadata = null;
+			}
+			if(anim.symbolDictionary != null)
+			{
+				for (symbol in anim.symbolDictionary.iterator())
+				{
+					if (symbol != null)
+						symbol.destroy();
+				}
 				anim.symbolDictionary = null;
 			}
+			anim = null;
 		}
+		try
+		{
+			if(rect != null)
+			{
+				openfl.geom.Rectangle.__pool.release(rect);
+				rect = null;
+			}
+		}
+		catch (e:Dynamic) {}
+		super.destroy();
 	}
 
 	function _removeBOM(str:String) //Removes BOM byte order indicator
@@ -104,12 +152,12 @@ class PsychFlxAnimate extends OriginalFlxAnimate
 
 	public function pauseAnimation()
 	{
-		if(anim.curInstance == null || anim.curSymbol == null) return;
+		if(anim == null || anim.curInstance == null || anim.curSymbol == null) return;
 		anim.pause();
 	}
 	public function resumeAnimation()
 	{
-		if(anim.curInstance == null || anim.curSymbol == null) return;
+		if(anim == null || anim.curInstance == null || anim.curSymbol == null) return;
 		anim.play();
 	}
 }

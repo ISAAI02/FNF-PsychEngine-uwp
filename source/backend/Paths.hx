@@ -149,7 +149,19 @@ class Paths
 					//trace('gfx added to the list successfully!');
 				}
 			}
-			//catch(haxe.Exception) {}
+			catch(e:Dynamic) {}
+
+			try
+			{
+				var atlasObj:Dynamic = Reflect.getProperty(spr, 'atlas');
+				if(atlasObj != null)
+				{
+					var atlasGfx:FlxGraphic = Reflect.getProperty(atlasObj, 'graphic');
+					if(atlasGfx != null)
+						protectedGfx.push(atlasGfx);
+				}
+			}
+			catch(e:Dynamic) {}
 		}
 
 		for (member in FlxG.state.members)
@@ -1183,6 +1195,8 @@ class Paths
 	#if flxanimate
 	public static function loadAnimateAtlas(spr:FlxAnimate, folderOrImg:Dynamic, spriteJson:Dynamic = null, animationJson:Dynamic = null)
 	{
+		if(spr == null || folderOrImg == null) return;
+
 		var changedAnimJson = false;
 		var changedAtlasJson = false;
 		var changedImage = false;
@@ -1190,13 +1204,34 @@ class Paths
 		if(spriteJson != null)
 		{
 			changedAtlasJson = true;
-			spriteJson = getCachedText(cast spriteJson);
+			if((spriteJson is String))
+			{
+				var sPath:String = cast(spriteJson, String).trim();
+				var lowerS:String = sPath.toLowerCase();
+				if(lowerS.endsWith('.json') || lowerS.endsWith('.xml'))
+				{
+					if(fastModOrDiskExists(sPath))
+						spriteJson = getCachedText(sPath);
+					else if(OpenFlAssets.exists(sPath, TEXT))
+						spriteJson = Assets.getText(sPath);
+				}
+			}
 		}
 
 		if(animationJson != null) 
 		{
 			changedAnimJson = true;
-			animationJson = getCachedText(cast animationJson);
+			if((animationJson is String))
+			{
+				var aPath:String = cast(animationJson, String).trim();
+				if(aPath.toLowerCase().endsWith('.json'))
+				{
+					if(fastModOrDiskExists(aPath))
+						animationJson = getCachedText(aPath);
+					else if(OpenFlAssets.exists(aPath, TEXT))
+						animationJson = Assets.getText(aPath);
+				}
+			}
 		}
 
 		// is folder or image path
@@ -1247,7 +1282,8 @@ class Paths
 		//trace(folderOrImg);
 		//trace(spriteJson);
 		//trace(animationJson);
-		spr.loadAtlasEx(folderOrImg, spriteJson, animationJson);
+		if(folderOrImg != null && spriteJson != null)
+			spr.loadAtlasEx(folderOrImg, spriteJson, animationJson);
 	}
 	#end
 
