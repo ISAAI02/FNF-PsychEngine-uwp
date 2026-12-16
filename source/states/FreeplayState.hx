@@ -72,8 +72,8 @@ class FreeplayState extends MusicBeatState
 		DiscordClient.changePresence("In the Menus", null);
 		#end
 
-		final accept:String = (controls.mobileC) ? "A" : "ACCEPT";
-		final reject:String = (controls.mobileC) ? "B" : "BACK";
+		final accept:String = "ACCEPT";
+		final reject:String = "BACK";
 
 		if(WeekData.weeksList.length < 1)
 		{
@@ -168,9 +168,9 @@ class FreeplayState extends MusicBeatState
 		bottomBG.alpha = 0.6;
 		add(bottomBG);
 
-		final space:String = (controls.controllerMode) ? "X" : ((controls.mobileC) ? "X" : "SPACE");
-		final control:String = (controls.controllerMode) ? "Y" : ((controls.mobileC) ? "C" : "CTRL");
-		final reset:String = (controls.controllerMode) ? "VIEW" : ((controls.mobileC) ? "Y" : "RESET");
+		final space:String = (controls.controllerMode) ? "X" : "SPACE";
+		final control:String = (controls.controllerMode) ? "Y" : "CTRL";
+		final reset:String = (controls.controllerMode) ? "VIEW" : "RESET";
 		
 		var leText:String = Language.getPhrase("freeplay_tip", "Press {1} to listen to the Song / Press {2} to open the Gameplay Changers Menu / Press {3} to Reset your Score and Accuracy.", [space, control, reset]);
 		bottomString = leText;
@@ -189,7 +189,6 @@ class FreeplayState extends MusicBeatState
 			updateTexts();
 		}
 
-		addTouchPad('LEFT_FULL', 'A_B_C_X_Y_Z');
 		super.create();
 		Paths.clearUnusedMemory(false);
 	}
@@ -199,8 +198,6 @@ class FreeplayState extends MusicBeatState
 		changeSelection(0, false);
 		persistentUpdate = true;
 		super.closeSubState();
-		removeTouchPad();
-		addTouchPad('LEFT_FULL', 'A_B_C_X_Y_Z');
 	}
 
 	public function addSong(songName:String, weekNum:Int, songCharacter:String, color:Int)
@@ -245,7 +242,7 @@ class FreeplayState extends MusicBeatState
 			ratingSplit[1] += '0';
 
 		var shiftMult:Int = 1;
-		if((FlxG.keys.pressed.SHIFT || FlxG.gamepads.anyPressed(LEFT_SHOULDER) || FlxG.gamepads.anyPressed(RIGHT_SHOULDER) || touchPad.buttonZ.pressed) && !player.playingMusic) shiftMult = 3;
+		if((FlxG.keys.pressed.SHIFT || FlxG.gamepads.anyPressed(LEFT_SHOULDER) || FlxG.gamepads.anyPressed(RIGHT_SHOULDER)) && !player.playingMusic) shiftMult = 3;
 
 		if (!player.playingMusic)
 		{
@@ -334,13 +331,12 @@ class FreeplayState extends MusicBeatState
 			}
 		}
 
-		if((FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(Y) || touchPad.buttonC.justPressed) && !player.playingMusic)
+		if((FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(Y)) && !player.playingMusic)
 		{
 			persistentUpdate = false;
 			openSubState(new GameplayChangersSubstate());
-			removeTouchPad();
 		}
-		else if(FlxG.keys.justPressed.SPACE || FlxG.gamepads.anyJustPressed(X) || touchPad.buttonX.justPressed)
+		else if(FlxG.keys.justPressed.SPACE || FlxG.gamepads.anyJustPressed(X))
 		{
 			if(instPlaying != curSelected && !player.playingMusic)
 			{
@@ -461,11 +457,10 @@ class FreeplayState extends MusicBeatState
 			DiscordClient.loadModRPC();
 			#end
 		}
-		else if((controls.RESET || touchPad.buttonY.justPressed) && !player.playingMusic)
+		else if(controls.RESET && !player.playingMusic)
 		{
 			persistentUpdate = false;
 			openSubState(new ResetScoreSubState(songs[curSelected].songName, curDifficulty, songs[curSelected].songCharacter));
-			removeTouchPad();
 			FlxG.sound.play(Paths.sound('scrollMenu'));
 		}
 

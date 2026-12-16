@@ -60,8 +60,8 @@ class StoryMenuState extends MusicBeatState
 		DiscordClient.changePresence("In the Menus", null);
 		#end
 
-		final accept:String = (controls.mobileC) ? "A" : "ACCEPT";
-		final reject:String = (controls.mobileC) ? "B" : "BACK";
+		final accept:String = "ACCEPT";
+		final reject:String = "BACK";
 
 		if(WeekData.weeksList.length < 1)
 		{
@@ -191,8 +191,6 @@ class StoryMenuState extends MusicBeatState
 		changeWeek();
 		changeDifficulty();
 
-		addTouchPad('LEFT_FULL', 'A_B_X_Y');
-
 		super.create();
 	}
 
@@ -200,8 +198,6 @@ class StoryMenuState extends MusicBeatState
 		persistentUpdate = true;
 		changeWeek();
 		super.closeSubState();
-		removeTouchPad();
-		addTouchPad('LEFT_FULL', 'A_B_X_Y');
 	}
 
 	override function update(elapsed:Float)
@@ -270,17 +266,15 @@ class StoryMenuState extends MusicBeatState
 			else if (changeDiff)
 				changeDifficulty();
 
-			if(FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(X) || touchPad.buttonX.justPressed)
+			if(FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(X))
 			{
 				persistentUpdate = false;
 				openSubState(new GameplayChangersSubstate());
-				removeTouchPad();
 			}
-			else if(controls.RESET || FlxG.gamepads.anyJustPressed(Y) || touchPad.buttonY.justPressed)
+			else if(controls.RESET || FlxG.gamepads.anyJustPressed(Y))
 			{
 				persistentUpdate = false;
 				openSubState(new ResetScoreSubState('', curDifficulty, '', curWeek));
-				removeTouchPad();
 				//FlxG.sound.play(Paths.sound('scrollMenu'));
 			}
 			else if (controls.ACCEPT)

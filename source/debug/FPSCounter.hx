@@ -219,7 +219,7 @@ class FPSCounter extends TextField
 		return cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);
 
 	public inline function positionFPS(X:Float, Y:Float, ?scale:Float = 1){
-		scaleX = scaleY = #if android (scale > 1 ? scale : 1) #else (scale < 1 ? scale : 1) #end;
+		scaleX = scaleY = (scale < 1 ? scale : 1);
 		x = FlxG.game.x + X;
 		y = FlxG.game.y + Y;
 	}

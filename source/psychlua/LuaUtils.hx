@@ -411,8 +411,6 @@ class LuaUtils
 		return 'hashlink';
 		#elseif (html5 || emscripten || nodejs || winjs || electron)
 		return 'browser';
-		#elseif android
-		return 'android';
 		#elseif webos
 		return 'webos';
 		#elseif tvos

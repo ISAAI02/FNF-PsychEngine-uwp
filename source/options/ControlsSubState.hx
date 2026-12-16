@@ -117,8 +117,6 @@ class ControlsSubState extends MusicBeatSubstate
 		add(text);
 
 		createTexts();
-		
-		addTouchPad('NONE', 'B');
 	}
 
 	var lastID:Int = 0;
@@ -290,7 +288,7 @@ class ControlsSubState extends MusicBeatSubstate
 
 		if(!binding)
 		{
-			if(touchPad.buttonB.justPressed || FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B) || controls.BACK)
+			if(FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B) || controls.BACK)
 			{
 				controls.isInSubstate = false;
 				close();
@@ -324,8 +322,8 @@ class ControlsSubState extends MusicBeatSubstate
 					bindingText.alignment = CENTERED;
 					add(bindingText);
 
-					final escape:String = (!onKeyboardMode || controls.mobileC) ? "B" : "ESC";
-					final backspace:String = !onKeyboardMode ? "BACK" : ((controls.mobileC) ? "C" : "Backspace");
+					final escape:String = (!onKeyboardMode) ? "B" : "ESC";
+					final backspace:String = !onKeyboardMode ? "BACK" : "Backspace";
 					
 					bindingText2 = new Alphabet(FlxG.width / 2, 340, Language.getPhrase('controls_rebinding2', 'Hold {1} to Cancel\nHold {2} to Delete', [escape, backspace]), true);
 					bindingText2.alignment = CENTERED;

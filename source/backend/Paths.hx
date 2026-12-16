@@ -46,8 +46,7 @@ class Paths
 		'assets/shared/music/breakfast.$SOUND_EXT',
 		'assets/shared/sounds/scrollMenu.$SOUND_EXT',
 		'assets/shared/sounds/confirmMenu.$SOUND_EXT',
-		'assets/shared/sounds/cancelMenu.$SOUND_EXT',
-		'assets/shared/mobile/touchpad/bg.png'
+		'assets/shared/sounds/cancelMenu.$SOUND_EXT'
 	];
 	// haya I love you for the base cache dump I took to the max
 	public static function clearUnusedMemory(majorGc:Bool = false)
@@ -400,14 +399,14 @@ class Paths
 			for(mod in Mods.getGlobalMods())
 				if (fastExists(mods('$mod/$modKey')))
 					return true;
-				#if (linux || android)
+				#if linux
 				else if (findFile('$mod/$modKey') != null)
 					return true;
 				#end
 
 			if (fastExists(mods(Mods.currentModDirectory + '/' + modKey)) || fastExists(mods(modKey)))
 				return true;
-			#if (linux || android)
+			#if linux
 			else if (findFile(modKey) != null)
 				return true;
 			#end
@@ -546,7 +545,7 @@ class Paths
 
 	#if MODS_ALLOWED
 	inline static public function mods(key:String = '')
-		return #if (android || winrt) StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key;
+		return #if winrt StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key;
 
 	inline static public function modsJson(key:String)
 		return modFolders('data/' + key + '.json');
@@ -576,7 +575,7 @@ class Paths
 			var fileToCheck:String = mods(Mods.currentModDirectory + '/' + key);
 			if(fastExists(fileToCheck))
 				return fileToCheck;
-			#if (linux || android)
+			#if linux
 			else
 			{
 				var newPath:String = findFile(key);
@@ -591,7 +590,7 @@ class Paths
 			var fileToCheck:String = mods(mod + '/' + key);
 			if(fastExists(fileToCheck))
 				return fileToCheck;
-			#if (linux || android)
+			#if linux
 			else
 			{
 				var newPath:String = findFile(key);
@@ -600,15 +599,15 @@ class Paths
 			}
 			#end
 		}
-		#if (linux || android)
+		#if linux
 		var fallbackModPath:String = findFile(key);
 		if (fallbackModPath != null && FileSystem.exists(fallbackModPath))
 			return fallbackModPath;
 		#end
-		return (#if (android || winrt) StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key);
+		return (#if winrt StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key);
 	}
 
-	#if (linux || android)
+	#if linux
 	static function findFile(key:String):String {
 		var targetParts:Array<String> = key.replace('\\', '/').split('/').filter(p -> p != '');
 		if (targetParts.length == 0) return null;

@@ -82,19 +82,17 @@ class Controls
 	private function get_PAUSE() return justPressed('pause');
 	private function get_RESET() return justPressed('reset');
 
-	//Gamepad, Keyboard & Mobile stuff
+	public var isInSubstate:Bool = false; // don't worry about this it becomes true and false on it's own in MusicBeatSubstate
+	public var mobileC(default, null):Bool = false;
 	public var keyboardBinds:Map<String, Array<FlxKey>>;
 	public var gamepadBinds:Map<String, Array<FlxGamepadInputID>>;
-	public var mobileBinds:Map<String, Array<MobileInputID>>;
 	public function justPressed(key:String)
 	{
 		var result:Bool = (FlxG.keys.anyJustPressed(keyboardBinds[key]) == true);
 		if(result) controllerMode = false;
 
 		return result
-			|| _myGamepadJustPressed(gamepadBinds[key]) == true
-			|| mobileCJustPressed(mobileBinds[key]) == true
-			|| touchPadJustPressed(mobileBinds[key]) == true;
+			|| _myGamepadJustPressed(gamepadBinds[key]) == true;
 	}
 
 	public function pressed(key:String)
@@ -103,9 +101,7 @@ class Controls
 		if(result) controllerMode = false;
 
 		return result
-			|| _myGamepadPressed(gamepadBinds[key]) == true
-			|| mobileCPressed(mobileBinds[key]) == true
-			|| touchPadPressed(mobileBinds[key]) == true;
+			|| _myGamepadPressed(gamepadBinds[key]) == true;
 	}
 
 	public function justReleased(key:String)
@@ -114,9 +110,7 @@ class Controls
 		if(result) controllerMode = false;
 
 		return result
-			|| _myGamepadJustReleased(gamepadBinds[key]) == true
-			|| mobileCJustReleased(mobileBinds[key]) == true
-			|| touchPadJustReleased(mobileBinds[key]) == true;
+			|| _myGamepadJustReleased(gamepadBinds[key]) == true;
 	}
 
 	public var controllerMode:Bool = #if winrt true #else false #end;
@@ -166,99 +160,11 @@ class Controls
 		return false;
 	}
 
-	public var isInSubstate:Bool = false; // don't worry about this it becomes true and false on it's own in MusicBeatSubstate
-	public var requestedInstance(get, default):Dynamic; // is set to MusicBeatState or MusicBeatSubstate when the constructor is called
-	public var requestedMobileC(get, default):IMobileControls; // for PlayState and EditorPlayState (hitbox and touchPad)
-	public var mobileC(get, never):Bool;
-
-	private function touchPadPressed(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
-			if (requestedInstance.touchPad.anyPressed(keys) == true)
-				return true;
-
-		return false;
-	}
-
-	private function touchPadJustPressed(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
-			if (requestedInstance.touchPad.anyJustPressed(keys) == true)
-				return true;
-
-		return false;
-	}
-
-	private function touchPadJustReleased(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedInstance != null && requestedInstance.touchPad != null)
-			if (requestedInstance.touchPad.anyJustReleased(keys) == true)
-				return true;
-
-		return false;
-	}
-
-	private function mobileCPressed(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedMobileC != null)
-			if (requestedMobileC.instance.anyPressed(keys))
-				return true;
-
-		return false;
-	}
-
-	private function mobileCJustPressed(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedMobileC != null)
-			if (requestedMobileC.instance.anyJustPressed(keys))
-				return true;
-
-		return false;
-	}
-
-	private function mobileCJustReleased(keys:Array<MobileInputID>):Bool
-	{
-		if (keys != null && requestedMobileC != null)
-			if (requestedMobileC.instance.anyJustReleased(keys))
-				return true;
-
-		return false;
-	}
-
-	@:noCompletion
-	private function get_requestedInstance():Dynamic
-	{
-		if (isInSubstate)
-			return MusicBeatSubstate.instance;
-		else
-			return MusicBeatState.getState();
-	}
-
-	@:noCompletion
-	private function get_requestedMobileC():IMobileControls
-	{
-		return requestedInstance != null ? requestedInstance.mobileControls : null;
-	}
-
-	@:noCompletion
-	private function get_mobileC():Bool
-	{
-		#if !mobile
-		return false;
-		#else
-		if (ClientPrefs.data.controlsAlpha >= 0.1)
-			return true;
-		else
-			return false;
-		#end
-	}
-
 	// IGNORE THESE/ karim: no.
 	public static var instance:Controls;
 	public function new()
 	{
 		keyboardBinds = ClientPrefs.keyBinds;
 		gamepadBinds = ClientPrefs.gamepadBinds;
-		mobileBinds = ClientPrefs.mobileBinds;
 	}
 }

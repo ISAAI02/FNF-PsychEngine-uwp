@@ -190,7 +190,7 @@ class Mods
 
 		#if MODS_ALLOWED
 		try {
-			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #elseif android StorageUtil.getExternalStorageDirectory() + 'modsList.txt' #else Sys.getCwd() + 'modsList.txt' #end;
+			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #else Sys.getCwd() + 'modsList.txt' #end;
 			for (mod in CoolUtil.coolTextFile(modsListFile))
 			{
 				//trace('Mod: $mod');
@@ -221,7 +221,7 @@ class Mods
 		var list:Array<Array<Dynamic>> = [];
 		var added:Array<String> = [];
 		try {
-			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #elseif android StorageUtil.getExternalStorageDirectory() + 'modsList.txt' #else Sys.getCwd() + 'modsList.txt' #end;
+			final modsListFile:String = #if winrt StorageUtil.getModsListPath() #else Sys.getCwd() + 'modsList.txt' #end;
 			for (mod in CoolUtil.coolTextFile(modsListFile))
 			{
 				var dat:Array<String> = mod.split("|");
@@ -276,7 +276,7 @@ class Mods
 		} catch(e:Dynamic) { trace(e); }
 		_cachedModsList = null;
 		#else
-		File.saveContent(#if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt', fileStr);
+		File.saveContent(Sys.getCwd() + 'modsList.txt', fileStr);
 		#end
 		updatedOnState = true;
 		Paths.clearDirCache();

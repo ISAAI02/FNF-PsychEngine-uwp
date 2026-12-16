@@ -13,7 +13,6 @@ class OptionsState extends MusicBeatState
 		'Visuals',
 		'Gameplay'
 		#if TRANSLATIONS_ALLOWED , 'Language' #end
-		#if mobile , 'Mobile Options' #end
 	];
 	private var grpOptions:FlxTypedGroup<Alphabet>;
 	private static var curSelected:Int = 0;
@@ -22,7 +21,6 @@ class OptionsState extends MusicBeatState
 
 	function openSelectedSubstate(label:String) {
 		if (label != "Adjust Delay and Combo"){
-			removeTouchPad();
 			persistentUpdate = false;
 		}
 		switch(label)
@@ -39,10 +37,6 @@ class OptionsState extends MusicBeatState
 				openSubState(new options.GameplaySettingsSubState());
 			case 'Adjust Delay and Combo':
 				MusicBeatState.switchState(new options.NoteOffsetState());
-			#if mobile
-			case 'Mobile Options':
-				openSubState(new mobile.options.MobileOptionsSubState());
-			#end
 			case 'Language':
 				openSubState(new options.LanguageSubState());
 		}
@@ -65,16 +59,6 @@ class OptionsState extends MusicBeatState
 		bg.screenCenter();
 		add(bg);
 
-		if (controls.mobileC)
-		{
-			var tipText:FlxText = new FlxText(150, FlxG.height - 24, 0, 'Press ' + (FlxG.onMobile ? 'C' : 'CTRL or C') + ' to Go Mobile Controls Menu', 16);
-			tipText.setFormat("VCR OSD Mono", 17, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			tipText.borderSize = 1.25;
-			tipText.scrollFactor.set();
-			tipText.antialiasing = ClientPrefs.data.antialiasing;
-			add(tipText);
-		}
-
 		grpOptions = new FlxTypedGroup<Alphabet>();
 		add(grpOptions);
 
@@ -94,8 +78,6 @@ class OptionsState extends MusicBeatState
 		changeSelection();
 		ClientPrefs.saveSettings();
 
-		addTouchPad('UP_DOWN', 'A_B_C');
-
 		super.create();
 	}
 
@@ -107,8 +89,6 @@ class OptionsState extends MusicBeatState
 		DiscordClient.changePresence("Options Menu", null);
 		#end
 		controls.isInSubstate = false;
-		removeTouchPad();
-		addTouchPad('UP_DOWN', 'A_B_C');
 		persistentUpdate = true;
 	}
 
@@ -121,14 +101,6 @@ class OptionsState extends MusicBeatState
 				changeSelection(-1);
 			if (controls.UI_DOWN_P)
 				changeSelection(1);
-			
-			#if mobile
-			if (touchPad.buttonC.justPressed || FlxG.keys.justPressed.CONTROL && controls.mobileC)
-			{
-				persistentUpdate = false;
-				openSubState(new mobile.substates.MobileControlSelectSubState());
-			}
-			#end
 
 			if (controls.BACK)
 			{

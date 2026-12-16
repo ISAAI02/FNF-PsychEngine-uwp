@@ -9,7 +9,6 @@ import flixel.math.FlxPoint;
 
 import states.StoryMenuState;
 import states.FreeplayState;
-import lime.ui.Haptic;
 
 class GameOverSubstate extends MusicBeatSubstate
 {
@@ -134,9 +133,6 @@ class GameOverSubstate extends MusicBeatSubstate
 				neneKnife.animation.play('anim', true);
 			}
 		}
-
-		addTouchPad('NONE', 'A_B');
-		addTouchPadCamera();
 
 		super.create();
 	}

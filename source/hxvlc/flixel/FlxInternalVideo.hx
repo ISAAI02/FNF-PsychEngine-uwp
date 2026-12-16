@@ -93,10 +93,8 @@ class FlxInternalVideo extends hxvlc.openfl.Video
 	@:noCompletion
 	private function onFocusGained():Void
 	{
-		#if !mobile
 		if (!FlxG.autoPause)
 			return;
-		#end
 
 		inBackground = false;
 		#if !winrt
@@ -115,10 +113,8 @@ class FlxInternalVideo extends hxvlc.openfl.Video
 	@:noCompletion
 	private function onFocusLost():Void
 	{
-		#if !mobile
 		if (!FlxG.autoPause)
 			return;
-		#end
 
 		inBackground = true;
 		#if !winrt

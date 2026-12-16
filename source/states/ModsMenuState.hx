@@ -63,14 +63,7 @@ class ModsMenuState extends MusicBeatState
 		#if winrt
 		StorageUtil.ensureUSBModsReadyBlocking();
 		#end
-		var daButton:String = "BACKSPACE";
-
-		#if winrt
-		daButton = 'B';
-		#else
-		if (controls.mobileC)
-			daButton = 'B';
-		#end
+		var daButton:String = #if winrt "B" #else "BACKSPACE" #end;
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
 		persistentUpdate = false;
@@ -205,7 +198,6 @@ class ModsMenuState extends MusicBeatState
 
 			FlxG.autoPause = false;
 			changeSelectedMod();
-			addTouchPad('NONE', 'B');
 			initControllerPointer();
 			return super.create();
 		}
@@ -337,10 +329,6 @@ class ModsMenuState extends MusicBeatState
 		bottomText.scrollFactor.set();
 		add(bottomText);
 
-		addTouchPad('UP_DOWN', 'B');
-		touchPad.y -= 225; // so that you can press the buttons.
-		if (controls.mobileC)
-			touchPad.alpha = 0.3;
 		initControllerPointer();
 		super.create();
 	}
@@ -629,7 +617,7 @@ class ModsMenuState extends MusicBeatState
 			var lastMode = hoveringOnMods;
 			if(modsList.all.length > 1)
 			{
-				if(!controls.mobileC && FlxG.mouse.justPressed)
+				if(FlxG.mouse.justPressed)
 				{
 					for (i in centerMod-2...centerMod+3)
 					{
@@ -675,7 +663,7 @@ class ModsMenuState extends MusicBeatState
 						if(holdTime > 0.5 && Math.floor(lastHoldTime * 8) != Math.floor(holdTime * 8)) changeSelectedMod(shiftMult * (controls.UI_UP ? -1 : 1));
 					}
 
-					else if(FlxG.mouse.pressed && !controls.mobileC && !gottaClickAgain)
+					else if(FlxG.mouse.pressed && !gottaClickAgain)
 					{
 						var curMod:ModItem = modsGroup.members[curSelectedMod];
 						if(curMod != null)
@@ -723,7 +711,7 @@ class ModsMenuState extends MusicBeatState
 						}
 						
 					}
-					else if(FlxG.mouse.justReleased && !controls.mobileC && holdingMod)
+					else if(FlxG.mouse.justReleased && holdingMod)
 					{
 						holdingMod = false;
 						holdingElapsed = 0;
@@ -1045,7 +1033,7 @@ class ModsMenuState extends MusicBeatState
 		} catch(e:Dynamic) { trace(e); }
 		Mods.reloadModListOnce();
 		#else
-		var path:String = #if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt';
+		var path:String = Sys.getCwd() + 'modsList.txt';
 		File.saveContent(path, fileStr);
 		#end
 		Mods.parseList();
@@ -1232,32 +1220,16 @@ class MenuButton extends FlxSpriteGroup
 			return;
 		}
 
-		if (Controls.instance.mobileC) {
-			if(!ignoreCheck)
-				onFocus = TouchUtil.overlaps(this);
+		if(!ignoreCheck && !Controls.instance.controllerMode && (FlxG.mouse.justPressed || FlxG.mouse.justMoved) && FlxG.mouse.visible)
+			onFocus = FlxG.mouse.overlaps(this);
+		
+		if(onFocus && onClick != null && FlxG.mouse.justPressed)
+			onClick();
 
-			if(onFocus && TouchUtil.justReleased)
-				onFocus = false;
-
-			if(onFocus && onClick != null && TouchUtil.justPressed)
-				onClick();
-
-			if(_needACheck) {
-				_needACheck = false;
-				setButtonVisibility(TouchUtil.overlaps(this));
-			}
-		} else {
-			if(!ignoreCheck && !Controls.instance.controllerMode && (FlxG.mouse.justPressed || FlxG.mouse.justMoved) && FlxG.mouse.visible)
-				onFocus = FlxG.mouse.overlaps(this);
-			
-			if(onFocus && onClick != null && FlxG.mouse.justPressed)
-				onClick();
-
-			if(_needACheck) {
-				_needACheck = false;
-				if(!Controls.instance.controllerMode)
-					setButtonVisibility(FlxG.mouse.overlaps(this));
-			}
+		if(_needACheck) {
+			_needACheck = false;
+			if(!Controls.instance.controllerMode)
+				setButtonVisibility(FlxG.mouse.overlaps(this));
 		}
 	}
 

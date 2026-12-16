@@ -17,8 +17,8 @@ class OutdatedSubState extends MusicBeatSubstate
 	override function create()
 	{
 		controls.isInSubstate = true;
-		final enter:String = (controls.mobileC) ? 'A' : 'ENTER';
-		final back:String = (controls.mobileC) ? 'B' : 'BACK';
+		final enter:String = 'ENTER';
+		final back:String = 'BACK';
 
 		super.create();
 
@@ -43,12 +43,8 @@ class OutdatedSubState extends MusicBeatSubstate
 		warnText.alpha = 0.0;
 		add(warnText);
 
-		addTouchPad("NONE", "A_B");
-		touchPad.alpha = 0;
-
 		FlxTween.tween(bg, { alpha: 0.8 }, 0.6, { ease: FlxEase.sineIn });
 		FlxTween.tween(warnText, { alpha: 1.0 }, 0.6, { ease: FlxEase.sineIn });
-		FlxTween.tween(touchPad, { alpha: 1.0 }, 0.6, { ease: FlxEase.sineIn });
 	}
 
 	override function update(elapsed:Float)
@@ -65,7 +61,6 @@ class OutdatedSubState extends MusicBeatSubstate
 			{
 				FlxG.sound.play(Paths.sound('cancelMenu'));
 				FlxTween.tween(bg, { alpha: 0.0 }, 0.9, { ease: FlxEase.sineOut });
-				FlxTween.tween(touchPad, { alpha: 0.0 }, 1, { ease: FlxEase.sineOut });
 				FlxTween.tween(warnText, {alpha: 0}, 1, {
 					ease: FlxEase.sineOut,
 					onComplete: function (twn:FlxTween) {

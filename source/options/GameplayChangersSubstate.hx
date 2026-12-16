@@ -137,9 +137,6 @@ class GameplayChangersSubstate extends MusicBeatSubstate
 			updateTextFrom(optionsArray[i]);
 		}
 
-		addTouchPad('LEFT_FULL', 'A_B_C');
-		addTouchPadCamera();
-
 		changeSelection();
 		reloadCheckboxes();
 	}
@@ -276,7 +273,7 @@ class GameplayChangersSubstate extends MusicBeatSubstate
 					clearHold();
 			}
 
-			if(controls.RESET || touchPad.buttonC.justPressed)
+			if(controls.RESET)
 			{
 				for (i in 0...optionsArray.length)
 				{
@@ -308,11 +305,6 @@ class GameplayChangersSubstate extends MusicBeatSubstate
 
 		if(nextAccept > 0) {
 			nextAccept -= 1;
-		}
-
-		if (touchPad == null) { //sometimes it dosent add the tpad, hopefully this fixes it
-			addTouchPad('LEFT_FULL', 'A_B_C');
-			addTouchPadCamera();
 		}
 		super.update(elapsed);
 	}

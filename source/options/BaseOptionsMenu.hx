@@ -125,8 +125,6 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 		changeSelection();
 		reloadCheckboxes();
-		
-		addTouchPad('LEFT_FULL', 'A_B_C');
 	}
 
 	public function addOption(option:Option) {
@@ -155,8 +153,6 @@ class BaseOptionsMenu extends MusicBeatSubstate
 			MusicBeatSubstate.instance = this;
 		if (!controls.isInSubstate)
 			controls.isInSubstate = true;
-		if (touchPad == null)
-			addTouchPad('LEFT_FULL', 'A_B_C');
 
 		if(bindingKey)
 		{
@@ -214,8 +210,8 @@ class BaseOptionsMenu extends MusicBeatSubstate
 						bindingText.alignment = CENTERED;
 						add(bindingText);
 
-						final escape:String = (controls.mobileC) ? "B" : "ESC";
-						final backspace:String = (controls.mobileC) ? "C" : "Backspace";
+						final escape:String = "ESC";
+						final backspace:String = "Backspace";
 						
 						bindingText2 = new Alphabet(FlxG.width / 2, 340, Language.getPhrase('controls_rebinding2', 'Hold {1} to Cancel\nHold {2} to Delete', [escape, backspace]), true);
 						bindingText2.alignment = CENTERED;
@@ -308,7 +304,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 					}
 			}
 
-			if(controls.RESET || (touchPad != null && touchPad.buttonC.justPressed))
+			if(controls.RESET)
 			{
 				var leOption:Option = optionsArray[curSelected];
 				if(leOption.type == BUTTON)
@@ -345,7 +341,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 	function bindingKeyUpdate(elapsed:Float)
 	{
-		if(touchPad.buttonB.pressed || FlxG.keys.pressed.ESCAPE || FlxG.gamepads.anyPressed(B))
+		if(FlxG.keys.pressed.ESCAPE || FlxG.gamepads.anyPressed(B))
 		{
 			holdingEsc += elapsed;
 			if(holdingEsc > 0.5)
@@ -354,7 +350,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 				closeBinding();
 			}
 		}
-		else if (touchPad.buttonC.pressed || FlxG.keys.pressed.BACKSPACE || FlxG.gamepads.anyPressed(BACK))
+		else if (FlxG.keys.pressed.BACKSPACE || FlxG.gamepads.anyPressed(BACK))
 		{
 			holdingEsc += elapsed;
 			if(holdingEsc > 0.5)
@@ -584,8 +580,6 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		controls.isInSubstate = true;
 		nextAccept = 5;
 		ClientPrefs.saveSettings();
-		removeTouchPad();
-		addTouchPad('LEFT_FULL', 'A_B_C');
 		persistentUpdate = true;
 	}
 

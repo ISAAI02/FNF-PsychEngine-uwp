@@ -74,9 +74,6 @@ class ResetScoreSubState extends MusicBeatSubstate
 		
 		for(letter in yesText.letters) letter.color = FlxColor.RED;
 		updateOptions();
-
-		addTouchPad('LEFT_RIGHT', 'A_B');
-		addTouchPadCamera();
 	}
 
 	override function update(elapsed:Float)
@@ -112,10 +109,6 @@ class ResetScoreSubState extends MusicBeatSubstate
 			ClientPrefs.saveSettings();
 			controls.isInSubstate = false;
 			close();
-		}
-		if (touchPad == null){ //sometimes it dosent add the tpad, hopefully this fixes it
-		addTouchPad('LEFT_RIGHT', 'A_B');
-		addTouchPadCamera();
 		}
 		super.update(elapsed);
 	}

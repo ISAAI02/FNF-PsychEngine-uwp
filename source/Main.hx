@@ -13,15 +13,11 @@ import states.TitleState;
 import crowplexus.iris.Iris;
 import psychlua.HScript.HScriptInfos;
 #end
-import mobile.backend.MobileScaleMode;
 import openfl.events.KeyboardEvent;
 import lime.system.System as LimeSystem;
 
 #if (linux || mac)
 import lime.graphics.Image;
-#end
-#if COPYSTATE_ALLOWED
-import states.CopyState;
 #end
 import backend.Highscore;
 
@@ -45,7 +41,7 @@ class Main extends Sprite
 
 	public static var fpsVar:FPSCounter;
 
-	public static final platform:String = #if winrt "Xbox / UWP" #elseif mobile "Phones" #else "PCs" #end;
+	public static final platform:String = #if winrt "Xbox / UWP" #else "PCs" #end;
 
 	// You can pretty much ignore everything from here on - your code should go in your states.
 
@@ -64,12 +60,6 @@ class Main extends Sprite
 		super();
 		#if winrt
 		lime.utils.Log.throwErrors = false;
-		#end
-		#if mobile
-		#if android
-		StorageUtil.requestPermissions();
-		#end
-		Sys.setCwd(StorageUtil.getStorageDirectory());
 		#end
 		backend.CrashHandler.init();
 
@@ -161,12 +151,7 @@ class Main extends Sprite
 		Controls.instance = new Controls();
 		ClientPrefs.loadDefaultKeys();
 		#if ACHIEVEMENTS_ALLOWED Achievements.load(); #end
-		#if mobile
-		FlxG.signals.postGameStart.addOnce(() -> {
-			FlxG.scaleMode = new MobileScaleMode();
-		});
-		#end
-		addChild(new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end game.initialState, game.framerate, game.framerate, game.skipSplash, game.startFullscreen));
+		addChild(new FlxGame(game.width, game.height, game.initialState, game.framerate, game.framerate, game.skipSplash, game.startFullscreen));
 
 		#if winrt
 		setupFullscreenStartupSplash();
@@ -211,7 +196,7 @@ class Main extends Sprite
 		#end
 
 		FlxG.fixedTimestep = false;
-		FlxG.game.focusLostFramerate = #if winrt 120 #elseif mobile 30 #else 60 #end;
+		FlxG.game.focusLostFramerate = #if winrt 120 #else 60 #end;
 		#if web
 		FlxG.keys.preventDefaultKeys.push(TAB);
 		#else
@@ -223,11 +208,6 @@ class Main extends Sprite
 		#end
 		
 		#if (desktop && !winrt) FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, toggleFullScreen); #end
-
-		#if mobile
-		#if android FlxG.android.preventDefaultKeys = [BACK]; #end
-		LimeSystem.allowScreenTimeout = ClientPrefs.data.screensaver;
-		#end
 
 		Application.current.window.vsync = ClientPrefs.data.vsync;
 

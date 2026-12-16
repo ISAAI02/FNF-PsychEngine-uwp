@@ -77,8 +77,6 @@ class PlayState extends MusicBeatState
 	public static var STRUM_X = 46;
 	public static var STRUM_X_MIDDLESCROLL = -274;
 
-	var _vsliceSavedDownScroll:Null<Bool> = null;
-	var _vsliceSavedMiddleScroll:Null<Bool> = null;
 	var _holdingSustainThisFrame:Bool = false;
 
 	public static var ratingStuff:Array<Dynamic> = [
@@ -213,7 +211,6 @@ class PlayState extends MusicBeatState
 	public var camHUD:FlxCamera;
 	public var camGame:FlxCamera;
 	public var camOther:FlxCamera;
-	public var luaTpadCam:FlxCamera;
 	public var cameraSpeed:Float = 1;
 
 	public var songScore:Int = 0;
@@ -280,7 +277,6 @@ class PlayState extends MusicBeatState
 	private static var _lastLoadedModDirectory:String = '';
 	public static var nextReloadAll:Bool = false;
 
-	public var luaTouchPad:TouchPad;
 	private var _appliedNoteOffset:Int = 0;
 	private var _lastDisplayedSeconds:Int = -1;
 	private var _holdArray:Array<Bool> = [false, false, false, false];
@@ -312,14 +308,6 @@ class PlayState extends MusicBeatState
 		#if (winrt && VIDEOS_ALLOWED && hxvlc) hxvlc.openfl.Video.prewarmUwpResources(); #end
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
-		_vsliceSavedDownScroll = ClientPrefs.data.downScroll;
-		_vsliceSavedMiddleScroll = ClientPrefs.data.middleScroll;
-		if (#if mobile (MobileData.mode == 4) #else false #end)
-		{
-			ClientPrefs.data.downScroll = true;
-			ClientPrefs.data.middleScroll = true;
-		}
-
 		keysArray = [
 			'note_left',
 			'note_down',
@@ -342,14 +330,11 @@ class PlayState extends MusicBeatState
 		camGame = initPsychCamera();
 		camHUD = new FlxCamera();
 		camOther = new FlxCamera();
-		luaTpadCam = new FlxCamera();
 		camHUD.bgColor.alpha = 0;
 		camOther.bgColor.alpha = 0;
-		luaTpadCam.bgColor.alpha = 0;
 
 		FlxG.cameras.add(camHUD, false);
 		FlxG.cameras.add(camOther, false);
-		FlxG.cameras.add(luaTpadCam, false);
 
 		persistentUpdate = true;
 		persistentDraw = true;
@@ -646,11 +631,6 @@ class PlayState extends MusicBeatState
 				#end
 			}
 		#end
-		
-		addMobileControls();
-		mobileControls.instance.visible = true;
-		mobileControls.onButtonDown.add(onButtonPress);
-		mobileControls.onButtonUp.add(onButtonRelease);
 
 		if(eventNotes.length > 0)
 		{
@@ -692,11 +672,6 @@ class PlayState extends MusicBeatState
 			else
 				splash.kill();
 		}
-
-		#if !android
-		addTouchPad('NONE', 'P');
-		addTouchPadCamera();
-		#end
 
 		super.create();
 		Paths.prewarmTrackedTexturesOnGPU();
@@ -1111,17 +1086,11 @@ class PlayState extends MusicBeatState
 				if(!skipArrowStartTween)
 				{
 					notes.forEachAlive(function(note:Note) {
-						if (#if mobile (MobileData.mode == 4) #else false #end && !note.mustPress)
-						{
-							note.copyAlpha = false;
-							note.visible = false;
-							note.alpha = 0;
-						}
-						else if(ClientPrefs.data.opponentStrums || note.mustPress)
+						if(ClientPrefs.data.opponentStrums || note.mustPress)
 						{
 							note.copyAlpha = false;
 							note.alpha = note.multAlpha;
-							if(ClientPrefs.data.middleScroll && #if mobile (MobileData.mode != 4) #else true #end && !note.mustPress)
+							if(ClientPrefs.data.middleScroll && !note.mustPress)
 								note.alpha *= 0.35;
 						}
 					});
@@ -1477,13 +1446,6 @@ class PlayState extends MusicBeatState
 				swagNote.mustPress = gottaHitNote;
 				swagNote.sustainLength = holdLength;
 				swagNote.noteType = noteType;
-				if (#if mobile (MobileData.mode == 4) #else false #end && !swagNote.mustPress)
-				{
-					swagNote.visible = false;
-					swagNote.multAlpha = 0;
-					swagNote.copyAlpha = false;
-					swagNote.alpha = 0;
-				}
 	
 				swagNote.scrollFactor.set();
 				unspawnNotes.push(swagNote);
@@ -1503,13 +1465,6 @@ class PlayState extends MusicBeatState
 						sustainNote.noteType = swagNote.noteType;
 						sustainNote.scrollFactor.set();
 						sustainNote.parent = swagNote;
-						if (#if mobile (MobileData.mode == 4) #else false #end && !sustainNote.mustPress)
-						{
-							sustainNote.visible = false;
-							sustainNote.multAlpha = 0;
-							sustainNote.copyAlpha = false;
-							sustainNote.alpha = 0;
-						}
 						unspawnNotes.push(sustainNote);
 						swagNote.tail.push(sustainNote);
 
@@ -1523,12 +1478,7 @@ class PlayState extends MusicBeatState
 								oldNote.resizeByRatio(curStepCrochet / Conductor.stepCrochet);
 							}
 
-							if(#if mobile (MobileData.mode == 4) #else false #end && !sustainNote.mustPress)
-							{
-								sustainNote.flipY = false;
-								sustainNote.correctionOffset = swagNote.height / 2;
-							}
-							else if(ClientPrefs.data.downScroll)
+							if(ClientPrefs.data.downScroll)
 								sustainNote.correctionOffset = 0;
 						}
 						else if(oldNote.isSustainNote)
@@ -1642,10 +1592,8 @@ class PlayState extends MusicBeatState
 	public var skipArrowStartTween:Bool = false; //for lua
 	private function generateStaticArrows(player:Int):Void
 	{
-		var isVSliceMode:Bool = #if mobile (MobileData.mode == 4) #else false #end;
 		var strumLineX:Float = ClientPrefs.data.middleScroll ? STRUM_X_MIDDLESCROLL : STRUM_X;
 		var strumLineY:Float = ClientPrefs.data.downScroll ? (FlxG.height - 150) : 50;
-		var vslicePlayerX:Array<Float> = [224, 418, 718, 912];
 
 		for (i in 0...4)
 		{
@@ -1654,11 +1602,11 @@ class PlayState extends MusicBeatState
 			if (player < 1)
 			{
 				if(!ClientPrefs.data.opponentStrums) targetAlpha = 0;
-				else if(ClientPrefs.data.middleScroll && !isVSliceMode) targetAlpha = 0.35;
+				else if(ClientPrefs.data.middleScroll) targetAlpha = 0.35;
 			}
 
 			var babyArrow:StrumNote = new StrumNote(strumLineX, strumLineY, i, player);
-			babyArrow.downScroll = (isVSliceMode && player < 1) ? false : ClientPrefs.data.downScroll;
+			babyArrow.downScroll = ClientPrefs.data.downScroll;
 			if (!isStoryMode && !skipArrowStartTween)
 			{
 				//babyArrow.y -= 10;
@@ -1667,48 +1615,22 @@ class PlayState extends MusicBeatState
 			}
 			else babyArrow.alpha = targetAlpha;
 
-			if (isVSliceMode)
-			{
-				if (player == 1)
-				{
-					var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
-					var plrScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * vsliceScaleMult) : (0.7 * vsliceScaleMult);
-					babyArrow.scale.set(plrScale, plrScale);
-					babyArrow.updateHitbox();
-					babyArrow.x = vslicePlayerX[i % 4];
-					babyArrow.y = FlxG.height - 184;
-					playerStrums.add(babyArrow);
-				}
-				else
-				{
-					var oppScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 0.4) : 0.28;
-					babyArrow.scale.set(oppScale, oppScale);
-					babyArrow.updateHitbox();
-					babyArrow.x = 48 + (i * 45);
-					babyArrow.y = 64;
-					opponentStrums.add(babyArrow);
-				}
-				strumLineNotes.add(babyArrow);
-			}
+			if (player == 1)
+				playerStrums.add(babyArrow);
 			else
 			{
-				if (player == 1)
-					playerStrums.add(babyArrow);
-				else
+				if(ClientPrefs.data.middleScroll)
 				{
-					if(ClientPrefs.data.middleScroll)
-					{
-						babyArrow.x += 310;
-						if(i > 1) { //Up and Right
-							babyArrow.x += FlxG.width / 2 + 20;
-						}
+					babyArrow.x += 310;
+					if(i > 1) { //Up and Right
+						babyArrow.x += FlxG.width / 2 + 20;
 					}
-					opponentStrums.add(babyArrow);
 				}
-
-				strumLineNotes.add(babyArrow);
-				babyArrow.playerPosition();
+				opponentStrums.add(babyArrow);
 			}
+
+			strumLineNotes.add(babyArrow);
+			babyArrow.playerPosition();
 		}
 	}
 
@@ -1861,7 +1783,7 @@ class PlayState extends MusicBeatState
 			botplayTxt.alpha = 1 - Math.sin((Math.PI * botplaySine) / 180);
 		}
 
-		if (controls.PAUSE #if android || FlxG.android.justReleased.BACK #end && startedCountdown && canPause)
+		if (controls.PAUSE && startedCountdown && canPause)
 		{
 			var ret:Dynamic = callOnScripts('onPause', null, true);
 			if(ret != LuaUtils.Function_Stop) {
@@ -2503,9 +2425,6 @@ class PlayState extends MusicBeatState
 			case 'Play Sound':
 				if(flValue2 == null) flValue2 = 1;
 				FlxG.sound.play(Paths.sound(value1), flValue2);
-
-			case 'Change Mobile Controls' | 'Set Mobile Pad':
-				setMobileControlsMode(value1);
 		}
 
 		stagesFunc(function(stage:BaseStage) stage.eventCalled(eventName, value1, value2, flValue1, flValue2, strumTime));
@@ -2605,7 +2524,6 @@ class PlayState extends MusicBeatState
 	public var transitioning = false;
 	public function endSong()
 	{
-		mobileControls.instance.visible = #if !android touchPad.visible = #end false;
 		//Should kill you if you tried to cheat
 		if(!startingSong)
 		{
@@ -3068,29 +2986,6 @@ class PlayState extends MusicBeatState
 		return -1;
 	}
 
-	private function onButtonPress(button:TouchButton):Void
-	{
-		if (button.IDs.filter(id -> id.toString().startsWith("EXTRA")).length > 0)
-			return;
-
-		var buttonCode:Int = (button.IDs[0].toString().startsWith('NOTE')) ? button.IDs[0] : button.IDs[1];
-		callOnScripts('onButtonPressPre', [buttonCode]);
-		if (button.justPressed) keyPressed(buttonCode);
-		callOnScripts('onButtonPress', [buttonCode]);
-	}
-
-	private function onButtonRelease(button:TouchButton):Void
-	{
-		if (button.IDs.filter(id -> id.toString().startsWith("EXTRA")).length > 0)
-			return;
-
-		var buttonCode:Int = (button.IDs[0].toString().startsWith('NOTE')) ? button.IDs[0] : button.IDs[1];
-		callOnScripts('onButtonReleasePre', [buttonCode]);
-		if (buttonCode > -1 && (buttonCode >= keysArray.length || !controls.pressed(keysArray[buttonCode])))
-			keyReleased(buttonCode);
-		callOnScripts('onButtonRelease', [buttonCode]);
-	}
-
 	// Hold notes
 	private function keysCheck():Void
 	{
@@ -3444,17 +3339,6 @@ class PlayState extends MusicBeatState
 		if (FlxG.sound.music != null)
 			FlxG.sound.music.onComplete = null;
 		HapticUtil.resetNoteHits();
-		MobileData.forcedMode = null;
-		if (_vsliceSavedDownScroll != null)
-		{
-			ClientPrefs.data.downScroll = _vsliceSavedDownScroll;
-			_vsliceSavedDownScroll = null;
-		}
-		if (_vsliceSavedMiddleScroll != null)
-		{
-			ClientPrefs.data.middleScroll = _vsliceSavedMiddleScroll;
-			_vsliceSavedMiddleScroll = null;
-		}
 
 		if (psychlua.CustomSubstate.instance != null)
 		{
@@ -3966,338 +3850,6 @@ class PlayState extends MusicBeatState
 		#else
 		FlxG.log.warn('This platform doesn\'t support Runtime Shaders!');
 		#end
-		return false;
-	}
-
-	private function refreshNoteForControlMode(daNote:Note, isVSliceMode:Bool):Void
-	{
-		if (daNote == null)
-			return;
-
-		var normalScale:Float = PlayState.isPixelStage ? PlayState.daPixelZoom : 0.7;
-		var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
-		var vslicePlrScale:Float = normalScale * vsliceScaleMult;
-		var noteDownScroll:Bool = (isVSliceMode && !daNote.mustPress) ? false : ClientPrefs.data.downScroll;
-
-		if (!daNote.mustPress)
-		{
-			if (isVSliceMode)
-			{
-				daNote.visible = false;
-				daNote.multAlpha = 0;
-				daNote.copyAlpha = false;
-				daNote.alpha = 0;
-			}
-			else
-			{
-				daNote.visible = ClientPrefs.data.opponentStrums;
-				daNote.multAlpha = daNote.isSustainNote ? 0.6 : 1.0;
-				daNote.copyAlpha = true;
-				var oppBaseAlpha:Float = !ClientPrefs.data.opponentStrums ? 0.0 : (ClientPrefs.data.middleScroll ? 0.35 : 1.0);
-				daNote.alpha = oppBaseAlpha * daNote.multAlpha;
-			}
-		}
-
-		if (!daNote.isSustainNote)
-		{
-			if (daNote.mustPress)
-			{
-				var targetScale:Float = isVSliceMode ? vslicePlrScale : normalScale;
-				if (daNote.scale.x != targetScale || daNote.scale.y != targetScale)
-				{
-					daNote.scale.set(targetScale, targetScale);
-					daNote.updateHitbox();
-					daNote.centerOffsets();
-					daNote.centerOrigin();
-				}
-			}
-		}
-		else
-		{
-			daNote.flipY = noteDownScroll;
-			if (daNote.mustPress)
-			{
-				var targetScaleX:Float = isVSliceMode ? vslicePlrScale : normalScale;
-				daNote.scale.x = targetScaleX;
-				if (daNote.animation.curAnim != null && daNote.animation.curAnim.name.endsWith('end') && !PlayState.isPixelStage)
-					daNote.scale.y = targetScaleX;
-				daNote.updateHitbox();
-				if (playerStrums != null && playerStrums.length > daNote.noteData && playerStrums.members[daNote.noteData] != null)
-					daNote.offsetX = (playerStrums.members[daNote.noteData].width - daNote.width) * 0.5;
-				else
-				{
-					var expectedStrumW:Float = PlayState.isPixelStage ? (17.0 * targetScaleX) : (157.0 * targetScaleX);
-					daNote.offsetX = (expectedStrumW - daNote.width) * 0.5;
-				}
-			}
-			if (!PlayState.isPixelStage)
-			{
-				var parentH:Float = (daNote.parent != null) ? daNote.parent.height : daNote.height;
-				daNote.correctionOffset = noteDownScroll ? 0.0 : (parentH / 2.0);
-			}
-		}
-	}
-
-	public function setMobileControlsMode(modeInput:Dynamic):Bool
-	{
-		var newMode:Int = MobileData.parseMode(modeInput);
-		if (newMode < 0)
-		{
-			#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
-			addTextToDebug('setMobileControlsMode: Invalid mode "$modeInput" (use 0-4 or Pad-Right, Pad-Left, Pad-Custom, Hitbox, V-Slice)', FlxColor.RED);
-			#end
-			return false;
-		}
-
-		if (_vsliceSavedDownScroll == null)
-			_vsliceSavedDownScroll = ClientPrefs.data.downScroll;
-		if (_vsliceSavedMiddleScroll == null)
-			_vsliceSavedMiddleScroll = ClientPrefs.data.middleScroll;
-
-		MobileData.forcedMode = newMode;
-		var isVSliceMode:Bool = (newMode == 4);
-
-		if (isVSliceMode)
-		{
-			ClientPrefs.data.downScroll = true;
-			ClientPrefs.data.middleScroll = true;
-		}
-		else
-		{
-			ClientPrefs.data.downScroll = (_vsliceSavedDownScroll == true);
-			ClientPrefs.data.middleScroll = (_vsliceSavedMiddleScroll == true);
-		}
-
-		setOnScripts('downscroll', ClientPrefs.data.downScroll);
-		setOnScripts('middlescroll', ClientPrefs.data.middleScroll);
-
-		if (!cpuControlled && playerStrums != null)
-		{
-			for (strum in playerStrums.members)
-			{
-				if (strum != null && strum.animation.curAnim != null && strum.animation.curAnim.name == 'pressed')
-				{
-					strum.playAnim('static');
-					strum.resetAnim = 0;
-				}
-			}
-		}
-
-		if (mobileControls != null)
-		{
-			removeMobileControls();
-			addMobileControls();
-			mobileControls.instance.visible = !inCutscene && !endingSong;
-			mobileControls.onButtonDown.add(onButtonPress);
-			mobileControls.onButtonUp.add(onButtonRelease);
-		}
-
-		// Update HUD positions for Downscroll/Upscroll transition
-		if (timeTxt != null)
-		{
-			timeTxt.y = ClientPrefs.data.downScroll ? (FlxG.height - 44) : 19;
-			if (ClientPrefs.data.timeBarType == 'Song Name')
-				timeTxt.y += 3;
-		}
-		if (timeBar != null && timeTxt != null)
-			timeBar.y = timeTxt.y + (timeTxt.height / 4);
-
-		if (healthBar != null)
-		{
-			healthBar.y = FlxG.height * (!ClientPrefs.data.downScroll ? 0.89 : 0.11);
-			if (iconP1 != null)
-				iconP1.y = healthBar.y - 75;
-			if (iconP2 != null)
-				iconP2.y = healthBar.y - 75;
-			if (scoreTxt != null)
-				scoreTxt.y = healthBar.y + 40;
-			if (botplayTxt != null)
-				botplayTxt.y = healthBar.y + (ClientPrefs.data.downScroll ? 70 : -90);
-		}
-
-		// Update StrumLines if already spawned
-		var normalScale:Float = PlayState.isPixelStage ? PlayState.daPixelZoom : 0.7;
-		var vsliceScaleMult:Float = (FlxG.height / FlxG.width) * 1.95;
-		var vslicePlrScale:Float = normalScale * vsliceScaleMult;
-		var vsliceOppScale:Float = PlayState.isPixelStage ? (PlayState.daPixelZoom * 0.4) : 0.28;
-		var strumLineX:Float = ClientPrefs.data.middleScroll ? STRUM_X_MIDDLESCROLL : STRUM_X;
-		var strumLineY:Float = ClientPrefs.data.downScroll ? (FlxG.height - 150) : 50;
-		var vslicePlayerX:Array<Float> = [224, 418, 718, 912];
-
-		if (playerStrums != null && playerStrums.length > 0)
-		{
-			for (i in 0...playerStrums.length)
-			{
-				var strum:StrumNote = playerStrums.members[i];
-				if (strum == null)
-					continue;
-
-				strum.downScroll = ClientPrefs.data.downScroll;
-				if (isVSliceMode)
-				{
-					strum.scale.set(vslicePlrScale, vslicePlrScale);
-					strum.updateHitbox();
-					strum.x = vslicePlayerX[i % 4];
-					strum.y = FlxG.height - 184;
-				}
-				else
-				{
-					strum.scale.set(normalScale, normalScale);
-					strum.updateHitbox();
-					strum.x = strumLineX;
-					strum.y = strumLineY;
-					strum.playerPosition();
-				}
-				strum.playAnim(strum.animation.curAnim != null ? strum.animation.curAnim.name : 'static', true);
-				setOnScripts('defaultPlayerStrumX' + i, strum.x);
-				setOnScripts('defaultPlayerStrumY' + i, strum.y);
-			}
-		}
-
-		if (opponentStrums != null && opponentStrums.length > 0)
-		{
-			for (i in 0...opponentStrums.length)
-			{
-				var strum:StrumNote = opponentStrums.members[i];
-				if (strum == null)
-					continue;
-
-				var targetAlpha:Float = !ClientPrefs.data.opponentStrums ? 0.0 : ((ClientPrefs.data.middleScroll && !isVSliceMode) ? 0.35 : 1.0);
-				strum.downScroll = isVSliceMode ? false : ClientPrefs.data.downScroll;
-				strum.alpha = targetAlpha;
-				if (isVSliceMode)
-				{
-					strum.scale.set(vsliceOppScale, vsliceOppScale);
-					strum.updateHitbox();
-					strum.x = 48 + (i * 45);
-					strum.y = 64;
-				}
-				else
-				{
-					strum.scale.set(normalScale, normalScale);
-					strum.updateHitbox();
-					strum.x = strumLineX;
-					strum.y = strumLineY;
-					if (ClientPrefs.data.middleScroll)
-					{
-						strum.x += 310;
-						if (i > 1)
-							strum.x += FlxG.width / 2 + 20;
-					}
-					strum.playerPosition();
-				}
-				strum.playAnim(strum.animation.curAnim != null ? strum.animation.curAnim.name : 'static', true);
-				setOnScripts('defaultOpponentStrumX' + i, strum.x);
-				setOnScripts('defaultOpponentStrumY' + i, strum.y);
-			}
-		}
-
-		if (notes != null)
-		{
-			for (daNote in notes.members)
-				refreshNoteForControlMode(daNote, isVSliceMode);
-		}
-		if (unspawnNotes != null)
-		{
-			for (daNote in unspawnNotes)
-				refreshNoteForControlMode(daNote, isVSliceMode);
-		}
-
-		return true;
-	}
-
-	public function makeLuaTouchPad(DPadMode:String, ActionMode:String) {
-		if(members.contains(luaTouchPad)) return;
-
-		if(!variables.exists("luaTouchPad"))
-			variables.set("luaTouchPad", luaTouchPad);
-
-		luaTouchPad = new TouchPad(DPadMode, ActionMode, NONE);
-		luaTouchPad.alpha = ClientPrefs.data.controlsAlpha;
-	}
-	
-	public function addLuaTouchPad() {
-		if(luaTouchPad == null || members.contains(luaTouchPad)) return;
-
-		var target = LuaUtils.getTargetInstance();
-		target.insert(target.members.length + 1, luaTouchPad);
-	}
-
-	public function addLuaTouchPadCamera() {
-		if(luaTouchPad != null)
-			luaTouchPad.cameras = [luaTpadCam];
-	}
-
-	public function removeLuaTouchPad() {
-		if (luaTouchPad != null) {
-			luaTouchPad.kill();
-			luaTouchPad.destroy();
-			remove(luaTouchPad);
-			luaTouchPad = null;
-		}
-	}
-
-	public function luaTouchPadPressed(button:Dynamic):Bool {
-		if(luaTouchPad != null) {
-			if(Std.isOfType(button, String))
-				return luaTouchPad.buttonPressed(MobileInputID.fromString(button));
-			else if(Std.isOfType(button, Array)){
-				var FUCK:Array<String> = button; // haxe said "You Can't Iterate On A Dyanmic Value Please Specificy Iterator or Iterable *insert nerd emoji*" so that's the only i foud to fix
-				var idArray:Array<MobileInputID> = [];
-				for(strId in FUCK)
-					idArray.push(MobileInputID.fromString(strId));
-				return luaTouchPad.anyPressed(idArray);
-			} else
-				return false;
-		}
-		return false;
-	}
-
-	public function luaTouchPadJustPressed(button:Dynamic):Bool {
-		if(luaTouchPad != null) {
-			if(Std.isOfType(button, String))
-				return luaTouchPad.buttonJustPressed(MobileInputID.fromString(button));
-			else if(Std.isOfType(button, Array)){
-				var FUCK:Array<String> = button;
-				var idArray:Array<MobileInputID> = [];
-				for(strId in FUCK)
-					idArray.push(MobileInputID.fromString(strId));
-				return luaTouchPad.anyJustPressed(idArray);
-			} else
-				return false;
-		}
-		return false;
-	}
-	
-	public function luaTouchPadJustReleased(button:Dynamic):Bool {
-		if(luaTouchPad != null) {
-			if(Std.isOfType(button, String))
-				return luaTouchPad.buttonJustReleased(MobileInputID.fromString(button));
-			else if(Std.isOfType(button, Array)){
-				var FUCK:Array<String> = button;
-				var idArray:Array<MobileInputID> = [];
-				for(strId in FUCK)
-					idArray.push(MobileInputID.fromString(strId));
-				return luaTouchPad.anyJustReleased(idArray);
-			} else
-				return false;
-		}
-		return false;
-	}
-
-	public function luaTouchPadReleased(button:Dynamic):Bool {
-		if(luaTouchPad != null) {
-			if(Std.isOfType(button, String))
-				return luaTouchPad.buttonJustReleased(MobileInputID.fromString(button));
-			else if(Std.isOfType(button, Array)){
-				var FUCK:Array<String> = button;
-				var idArray:Array<MobileInputID> = [];
-				for(strId in FUCK)
-					idArray.push(MobileInputID.fromString(strId));
-				return luaTouchPad.anyReleased(idArray);
-			} else
-				return false;
-		}
 		return false;
 	}
 

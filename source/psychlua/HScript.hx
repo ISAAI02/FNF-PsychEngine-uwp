@@ -167,7 +167,6 @@ class HScript extends Iris
 		set('PlayState', PlayState);
 		set('Paths', Paths);
 		set('StorageUtil', StorageUtil);
-		set('MobileData', MobileData);
 		set('HapticUtil', HapticUtil);
 		set('Conductor', Conductor);
 		set('ClientPrefs', ClientPrefs);
@@ -342,8 +341,11 @@ class HScript extends Iris
 				var resolved:Dynamic = Type.resolveClass(str + libName);
 				#if sys
 				var fsClass:Dynamic = sys.FileSystem;
+				var fileClass:Dynamic = sys.io.File;
 				if (resolved == fsClass)
 					resolved = CustomFileSystem;
+				else if (resolved == fileClass)
+					resolved = CustomFile;
 				#end
 				set(libName, resolved);
 			}
@@ -354,46 +356,12 @@ class HScript extends Iris
 		#if LUA_ALLOWED
 		set('parentLua', parentLua);
 
-		set("addTouchPad", (DPadMode:String, ActionMode:String) -> {
-			PlayState.instance.makeLuaTouchPad(DPadMode, ActionMode);
-			PlayState.instance.addLuaTouchPad();
-		  });
-  
-		set("removeTouchPad", () -> {
-			PlayState.instance.removeLuaTouchPad();
-		});
-  
-		set("addTouchPadCamera", () -> {
-			if(PlayState.instance.luaTouchPad == null){
-				FunkinLua.luaTrace('addTouchPadCamera: TPAD does not exist.');
-				return;
-			}
-			PlayState.instance.addLuaTouchPadCamera();
-		});
-  
-		set("touchPadJustPressed", function(button:Dynamic):Bool {
-			if(PlayState.instance.luaTouchPad == null){
-			  //FunkinLua.luaTrace('touchPadJustPressed: TPAD does not exist.');
-			  return false;
-			}
-		  return PlayState.instance.luaTouchPadJustPressed(button);
-		});
-  
-		set("touchPadPressed", function(button:Dynamic):Bool {
-			if(PlayState.instance.luaTouchPad == null){
-				//FunkinLua.luaTrace('touchPadPressed: TPAD does not exist.');
-				return false;
-			}
-			return PlayState.instance.luaTouchPadPressed(button);
-		});
-  
-		set("touchPadJustReleased", function(button:Dynamic):Bool {
-			if(PlayState.instance.luaTouchPad == null){
-				//FunkinLua.luaTrace('touchPadJustReleased: TPAD does not exist.');
-				return false;
-			}
-			return PlayState.instance.luaTouchPadJustReleased(button);
-		});
+		set("addTouchPad", (_:String, _:String) -> {});
+		set("removeTouchPad", () -> {});
+		set("addTouchPadCamera", () -> {});
+		set("touchPadJustPressed", (_:Dynamic) -> false);
+		set("touchPadPressed", (_:Dynamic) -> false);
+		set("touchPadJustReleased", (_:Dynamic) -> false);
 		#else
 		set('parentLua', null);
 		#end
@@ -401,20 +369,12 @@ class HScript extends Iris
 		set('game', FlxG.state);
 		set('controls', Controls.instance);
 
-		var hscriptSwitchPad = function(mode:Dynamic):Bool {
-			if (PlayState.instance != null)
-				return PlayState.instance.setMobileControlsMode(mode);
-			var parsed:Int = MobileData.parseMode(mode);
-			if (parsed < 0)
-				return false;
-			MobileData.forcedMode = parsed;
-			return true;
-		};
+		var hscriptSwitchPad = (_:Dynamic) -> false;
 		set('setMobileControlsMode', hscriptSwitchPad);
 		set('changeMobileControls', hscriptSwitchPad);
 		set('setMobilePad', hscriptSwitchPad);
-		set('getMobileControlsMode', () -> MobileData.modeToString(MobileData.mode));
-		set('getMobileControlsID', () -> MobileData.mode);
+		set('getMobileControlsMode', () -> 'NONE');
+		set('getMobileControlsID', () -> -1);
 		set('vibrate', function(?duration:Null<Float>, ?period:Null<Float>, ?amplitude:Null<Float>) {
 			HapticUtil.vibrateLegacy(duration, period, amplitude);
 		});
