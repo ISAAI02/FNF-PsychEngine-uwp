@@ -691,6 +691,7 @@ class Paths
 	private static var _modDirChildSeen:Map<String, Map<String, Bool>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
 	private static var _loadedDiskFonts:Map<String, String> = new Map();
+	private static var _preindexedModRoots:Map<String, Bool> = new Map();
 
 	private static function addModChildLeafLocked(parentLower:String, leaf:String):Void
 	{
@@ -719,9 +720,18 @@ class Paths
 	{
 		if (_indexedModDirsLower.exists(dirLower))
 			return;
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		var raw:String = '';
+		try {
+			raw = StorageUtil.listDirEntriesFromApp(dirActual);
+		} catch (e:Dynamic) {
+			raw = '';
+		}
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		if (_indexedModDirsLower.exists(dirLower))
+			return;
 		if (!_modDirsLower.exists(dirLower))
 			_modDirsLower.set(dirLower, []);
-		var raw:String = StorageUtil.listDirEntriesFromApp(dirActual);
 		if (raw != null && raw.length > 0)
 		{
 			for (entryLine in raw.split('\n'))
@@ -810,6 +820,7 @@ class Paths
 		_modDirChildSeen.clear();
 		_modTextCache.clear();
 		_loadedDiskFonts.clear();
+		_preindexedModRoots.clear();
 		_modRootActual = '';
 		_modRootLower = '';
 		_modRamReady = false;
@@ -1079,39 +1090,39 @@ class Paths
 			return;
 		try
 		{
-			var roots:Array<String> = [];
+			var candidates:Array<String> = [];
 			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-				roots.push(mods(Mods.currentModDirectory));
+				candidates.push(mods(Mods.currentModDirectory));
 			for (mod in Mods.getGlobalMods())
-				roots.push(mods(mod));
-			roots.push(mods());
+				candidates.push(mods(mod));
+			candidates.push(mods());
 
-			var subDirs:Array<String> = [
-				'images', 'sounds', 'music', 'songs',
-				'scripts', 'stages', 'shaders', 'videos',
-				'custom_events', 'custom_notetypes', 'data', 'fonts'
-			];
-
-			function walkSubDir(dir:String, depth:Int):Void
-			{
-				if (depth > 4 || !fastIsDirectory(dir))
-					return;
-				for (entry in readDirectory(dir))
-				{
-					var child:String = dir + '/' + entry;
-					if (fastIsDirectory(child))
-						walkSubDir(child, depth + 1);
-				}
-			}
-
-			for (root in roots)
+			var rootsToIndex:Array<String> = [];
+			var seenLower:Map<String, Bool> = new Map();
+			#if (sys && target.threaded) _cacheMutex.acquire(); #end
+			for (root in candidates)
 			{
 				if (root == null || root.length == 0) continue;
 				var cleanRoot:String = haxe.io.Path.removeTrailingSlashes(root.replace('\\', '/'));
-				if (!fastIsDirectory(cleanRoot)) continue;
-				for (sub in subDirs)
-					walkSubDir(cleanRoot + '/' + sub, 0);
+				if (cleanRoot.length == 0) continue;
+				var rootLower:String = cleanRoot.toLowerCase();
+				if (seenLower.exists(rootLower) || _preindexedModRoots.exists(rootLower))
+					continue;
+				seenLower.set(rootLower, true);
+				rootsToIndex.push(cleanRoot);
 			}
+			#if (sys && target.threaded) _cacheMutex.release(); #end
+
+			if (rootsToIndex.length == 0)
+				return;
+
+			StorageUtil.preindexModRootsParallel(rootsToIndex);
+			drainPendingModRamEntries();
+
+			#if (sys && target.threaded) _cacheMutex.acquire(); #end
+			for (cleanRoot in rootsToIndex)
+				_preindexedModRoots.set(cleanRoot.toLowerCase(), true);
+			#if (sys && target.threaded) _cacheMutex.release(); #end
 		}
 		catch (e:Dynamic) {}
 		#end
@@ -1170,7 +1181,7 @@ class Paths
 			#if (sys && target.threaded) _cacheMutex.release(); #end
 
 			var content:String = File.getContent(path);
-			if (content != null && content.length <= 524288)
+			if (content != null && content.length <= 2097152)
 			{
 				#if (sys && target.threaded) _cacheMutex.acquire(); #end
 				_modTextCache.set(lower, content);

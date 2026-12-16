@@ -14,6 +14,12 @@ import flixel.math.FlxMath;
 import flixel.util.FlxDestroyUtil;
 
 import openfl.utils.Assets;
+#if (winrt && target.threaded)
+import openfl.display.BitmapData;
+import flixel.graphics.FlxGraphic;
+import sys.thread.Mutex;
+import sys.thread.Thread;
+#end
 
 import haxe.Json;
 
@@ -54,10 +60,167 @@ class FreeplayState extends MusicBeatState
 
 	var player:MusicPlayer;
 
+	#if (winrt && target.threaded)
+	private static var _iconMutex:Mutex = new Mutex();
+	private static var _iconGen:Int = 0;
+	private static var _iconPendingQueue:Array<{idx:Int, requestKey:String, file:String, gen:Int}> = [];
+	private static var _iconReadyQueue:Array<{idx:Int, requestKey:String, bitmap:BitmapData, gen:Int}> = [];
+	private static var _iconWorkerRunning:Bool = false;
+	private var _enqueuedIconKeys:Map<String, Bool> = new Map();
+	private var _enqueuedIconIdx:Map<Int, Bool> = new Map();
+	private var _instanceIconGen:Int = 0;
+	private var _lookaheadQueued:Bool = false;
+
+	private static function clearIconAsyncQueues():Void
+	{
+		_iconMutex.acquire();
+		_iconGen++;
+		_iconPendingQueue = [];
+		var leftover:Array<{idx:Int, requestKey:String, bitmap:BitmapData, gen:Int}> = _iconReadyQueue;
+		_iconReadyQueue = [];
+		_iconMutex.release();
+		for (item in leftover)
+		{
+			if (item != null && item.bitmap != null)
+			{
+				try { item.bitmap.dispose(); } catch (_:Dynamic) {}
+			}
+		}
+	}
+
+	private function resolveIconAssetInfo(char:String, modDir:String):{requestKey:String, file:String, isSysFile:Bool}
+	{
+		var prevMod:String = Mods.currentModDirectory;
+		Mods.currentModDirectory = (modDir != null) ? modDir : '';
+		var name:String = 'icons/' + char;
+		if (!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/icon-' + char;
+		if (!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/icon-face';
+		var requestKey:String = Language.getFileTranslation('images/$name') + '.png';
+		var file:String = Paths.getPath(requestKey, IMAGE, null, true);
+		var isSysFile:Bool = Paths.fastModOrDiskExists(file);
+		Mods.currentModDirectory = prevMod;
+		return {requestKey: requestKey, file: file, isSysFile: isSysFile};
+	}
+
+	private function enqueueIconDecode(idx:Int, char:String, modDir:String):Bool
+	{
+		if (char == null || _enqueuedIconIdx.exists(idx))
+			return false;
+		var info = resolveIconAssetInfo(char, modDir);
+		if (Paths.currentTrackedAssets.exists(info.requestKey))
+			return true;
+		_enqueuedIconIdx.set(idx, true);
+		if (!info.isSysFile || _enqueuedIconKeys.exists(info.requestKey))
+			return false;
+		_enqueuedIconKeys.set(info.requestKey, true);
+
+		var startWorker:Bool = false;
+		_iconMutex.acquire();
+		_iconPendingQueue.push({idx: idx, requestKey: info.requestKey, file: info.file, gen: _instanceIconGen});
+		if (!_iconWorkerRunning)
+		{
+			_iconWorkerRunning = true;
+			startWorker = true;
+		}
+		_iconMutex.release();
+
+		if (startWorker)
+		{
+			Thread.create(function()
+			{
+				while (true)
+				{
+					_iconMutex.acquire();
+					if (_iconPendingQueue.length == 0)
+					{
+						_iconWorkerRunning = false;
+						_iconMutex.release();
+						break;
+					}
+					var job = _iconPendingQueue.shift();
+					var curGen:Int = _iconGen;
+					_iconMutex.release();
+
+					if (job == null || job.gen != curGen)
+						continue;
+
+					var bmp:BitmapData = null;
+					try
+					{
+						bmp = BitmapData.fromFile(job.file);
+					}
+					catch (_:Dynamic)
+					{
+						bmp = null;
+					}
+
+					_iconMutex.acquire();
+					if (job.gen == _iconGen)
+					{
+						_iconReadyQueue.push({idx: job.idx, requestKey: job.requestKey, bitmap: bmp, gen: job.gen});
+					}
+					else if (bmp != null)
+					{
+						_iconMutex.release();
+						try { bmp.dispose(); } catch (_:Dynamic) {}
+						continue;
+					}
+					_iconMutex.release();
+				}
+			});
+		}
+		return false;
+	}
+
+	private function drainReadyAsyncIcons(minVis:Int, maxVis:Int, maxPerFrame:Int = 6):Void
+	{
+		var drained:Int = 0;
+		while (drained < maxPerFrame)
+		{
+			_iconMutex.acquire();
+			var item = (_iconReadyQueue.length > 0) ? _iconReadyQueue.shift() : null;
+			var curGen:Int = _iconGen;
+			_iconMutex.release();
+			if (item == null)
+				break;
+
+			if (item.gen != curGen)
+			{
+				if (item.bitmap != null)
+					try { item.bitmap.dispose(); } catch (_:Dynamic) {}
+				continue;
+			}
+
+			if (item.bitmap != null)
+			{
+				if (!Paths.currentTrackedAssets.exists(item.requestKey))
+					Paths.cacheBitmap(item.requestKey, null, item.bitmap, true);
+				else
+					try { item.bitmap.dispose(); } catch (_:Dynamic) {}
+			}
+
+			if (item.idx >= 0 && item.idx < iconArray.length && iconArray[item.idx] != null)
+			{
+				var icon:HealthIcon = iconArray[item.idx];
+				if (icon.pendingChar != null)
+					icon.ensureLoaded();
+				var visibleNow:Bool = (item.idx >= minVis && item.idx < maxVis);
+				icon.visible = icon.active = visibleNow;
+			}
+			drained++;
+		}
+	}
+	#end
+
 	override function create()
 	{
 		#if winrt
 		StorageUtil.ensureUSBModsReadyBlocking();
+		StorageUtil.triggerUSBKeepAlivePulse();
+		#if target.threaded
+		clearIconAsyncQueues();
+		_instanceIconGen = _iconGen;
+		#end
 		#end
 		Paths.clearStoredMemory();
 		
@@ -620,6 +783,9 @@ class FreeplayState extends MusicBeatState
 
 		var min:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected - _drawDistance)));
 		var max:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected + _drawDistance)));
+		#if (winrt && target.threaded)
+		drainReadyAsyncIcons(min, max, (elapsed == 0.0) ? 2 : 6);
+		#end
 		var pendingIcons:Array<Int> = [];
 		for (i in min...max)
 		{
@@ -649,6 +815,22 @@ class FreeplayState extends MusicBeatState
 			if (pendingIcons.length > 1)
 				pendingIcons.sort((a, b) -> Std.int(Math.abs(a - curSelected) - Math.abs(b - curSelected)));
 
+			#if (winrt && target.threaded)
+			for (idx in pendingIcons)
+			{
+				var icon:HealthIcon = iconArray[idx];
+				var info = resolveIconAssetInfo(songs[idx].songCharacter, songs[idx].folder);
+				if (Paths.currentTrackedAssets.exists(info.requestKey) || !info.isSysFile || (elapsed == 0.0 && idx == curSelected))
+				{
+					icon.ensureLoaded();
+					icon.visible = icon.active = true;
+				}
+				else
+				{
+					enqueueIconDecode(idx, songs[idx].songCharacter, songs[idx].folder);
+				}
+			}
+			#else
 			if (elapsed == 0.0)
 			{
 				for (idx in pendingIcons)
@@ -672,11 +854,29 @@ class FreeplayState extends MusicBeatState
 					loadedCount++;
 				}
 			}
+			#end
 		}
+
+		#if (winrt && target.threaded)
+		if (!_lookaheadQueued && songs.length > 0)
+		{
+			_lookaheadQueued = true;
+			var lookMin:Int = Std.int(Math.max(0, curSelected - 10));
+			var lookMax:Int = Std.int(Math.min(songs.length, curSelected + 11));
+			for (li in lookMin...lookMax)
+			{
+				if (li < min || li >= max)
+					enqueueIconDecode(li, songs[li].songCharacter, songs[li].folder);
+			}
+		}
+		#end
 	}
 
 	override function destroy():Void
 	{
+		#if (winrt && target.threaded)
+		clearIconAsyncQueues();
+		#end
 		super.destroy();
 
 		FlxG.autoPause = ClientPrefs.data.autoPause;

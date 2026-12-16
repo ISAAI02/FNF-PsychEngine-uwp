@@ -176,11 +176,20 @@ static std::unordered_set<std::wstring> g_recordedPathsLower;
 static std::unordered_set<std::wstring> g_recordedIndexedDirsLower;
 static std::vector<std::string> g_pendingRamEntries;
 
+static volatile LONG g_keepAliveProbeReady = 0; // 0=none, 1=small file, 2=>=4KB file
+static volatile LONG g_keepAliveMode = 0; // 0=paused, 1=menu(5s), 2=active(2.5s)
+static volatile LONG g_keepAliveShutdown = 0;
+static volatile LONG g_keepAlivePulseRequested = 0;
+static HANDLE g_keepAliveEvent = nullptr;
+static bool g_keepAliveThreadStarted = false;
+static alignas(4096) unsigned char g_keepAliveBuf[4096];
+static std::wstring g_keepAliveProbeFile;
+
 static HANDLE OpenFindFirstAnyW(const wchar_t* pattern, WIN32_FIND_DATAW* pFd, DWORD flags = FIND_FIRST_EX_LARGE_FETCH)
 {
-	HANDLE h = FindFirstFileExW(pattern, FindExInfoBasic, pFd, FindExSearchNameMatch, nullptr, flags);
+	HANDLE h = FindFirstFileExFromAppW(pattern, FindExInfoBasic, pFd, FindExSearchNameMatch, nullptr, flags);
 	if (h == INVALID_HANDLE_VALUE) {
-		h = FindFirstFileExFromAppW(pattern, FindExInfoBasic, pFd, FindExSearchNameMatch, nullptr, flags);
+		h = FindFirstFileExW(pattern, FindExInfoBasic, pFd, FindExSearchNameMatch, nullptr, flags);
 	}
 	return h;
 }
@@ -188,8 +197,8 @@ static HANDLE OpenFindFirstAnyW(const wchar_t* pattern, WIN32_FIND_DATAW* pFd, D
 static bool GetAttrsAnyW(const wchar_t* path, WIN32_FILE_ATTRIBUTE_DATA* outFad)
 {
 	if (!path || !*path || !outFad) return false;
-	if (GetFileAttributesExW(path, GetFileExInfoStandard, outFad)) return true;
-	return GetFileAttributesExFromAppW(path, GetFileExInfoStandard, outFad) != FALSE;
+	if (GetFileAttributesExFromAppW(path, GetFileExInfoStandard, outFad)) return true;
+	return GetFileAttributesExW(path, GetFileExInfoStandard, outFad) != FALSE;
 }
 
 static bool CreateDirAnyW(const wchar_t* path)
@@ -609,6 +618,119 @@ static void ResetUsbSessionTrackingLocked()
 	g_recordedPathsLower.clear();
 	g_recordedIndexedDirsLower.clear();
 	g_pendingRamEntries.clear();
+	g_keepAliveProbeFile.clear();
+	InterlockedExchange(&g_keepAliveProbeReady, 0);
+}
+
+static void ExecuteUsbKeepAlivePulse()
+{
+	int mode = 0;
+	std::wstring probeFile;
+	std::wstring usbModsRoot;
+	EnterCriticalSection(&g_usbLock);
+	mode = g_usbMode;
+	probeFile = g_keepAliveProbeFile;
+	usbModsRoot = g_usbSrcModsWin32;
+	LeaveCriticalSection(&g_usbLock);
+
+	if (mode != 3 || usbModsRoot.empty()) return;
+
+	if (!probeFile.empty()) {
+		CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+		ext.dwSize = sizeof(ext);
+		ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+		ext.dwFileFlags = FILE_FLAG_NO_BUFFERING;
+		HANDLE h = CreateFile2FromAppW(
+			probeFile.c_str(),
+			GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			OPEN_EXISTING,
+			&ext);
+		if (h != INVALID_HANDLE_VALUE) {
+			DWORD bytesRead = 0;
+			BOOL ok = ReadFile(h, g_keepAliveBuf, 4096u, &bytesRead, nullptr);
+			CloseHandle(h);
+			if (ok) return;
+		}
+		EnterCriticalSection(&g_usbLock);
+		if (g_keepAliveProbeFile == probeFile) {
+			g_keepAliveProbeFile.clear();
+			InterlockedExchange(&g_keepAliveProbeReady, 0);
+		}
+		LeaveCriticalSection(&g_usbLock);
+	}
+
+	std::wstring sep(1, (wchar_t)92);
+	std::wstring pattern = usbModsRoot + sep + (wchar_t)42;
+	WIN32_FIND_DATAW fd = {};
+	HANDLE hFind = FindFirstFileExFromAppW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	if (hFind != INVALID_HANDLE_VALUE) {
+		do {
+			if (IsDotEntry(fd.cFileName)) continue;
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+				std::wstring candidate = usbModsRoot + sep + fd.cFileName;
+				const bool isBig = (fd.nFileSizeHigh > 0 || fd.nFileSizeLow >= 4096u);
+				EnterCriticalSection(&g_usbLock);
+				if (g_keepAliveProbeFile.empty() || isBig) {
+					g_keepAliveProbeFile = candidate;
+					InterlockedExchange(&g_keepAliveProbeReady, isBig ? 2 : 1);
+				}
+				LeaveCriticalSection(&g_usbLock);
+				if (isBig) break;
+			}
+		} while (FindNextFileW(hFind, &fd));
+		FindClose(hFind);
+	}
+}
+
+static void EnsureKeepAliveThreadStarted()
+{
+	if (g_keepAliveThreadStarted) return;
+	if (!g_keepAliveEvent) {
+		g_keepAliveEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+	}
+	g_keepAliveThreadStarted = true;
+	std::thread([]() {
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+		while (InterlockedCompareExchange(&g_keepAliveShutdown, 0, 0) == 0) {
+			LONG mode = InterlockedCompareExchange(&g_keepAliveMode, 0, 0);
+			DWORD waitMs = (mode >= 2) ? 2500u : ((mode == 1) ? 5000u : INFINITE);
+			DWORD wr = WAIT_TIMEOUT;
+			if (g_keepAliveEvent != nullptr) {
+				wr = WaitForSingleObjectEx(g_keepAliveEvent, waitMs, FALSE);
+			} else {
+				break;
+			}
+			if (InterlockedCompareExchange(&g_keepAliveShutdown, 0, 0) != 0) break;
+			mode = InterlockedCompareExchange(&g_keepAliveMode, 0, 0);
+			LONG forced = InterlockedExchange(&g_keepAlivePulseRequested, 0);
+			if (mode > 0 && (wr == WAIT_TIMEOUT || forced != 0)) {
+				ExecuteUsbKeepAlivePulse();
+			}
+		}
+	}).detach();
+}
+
+static void SetUsbKeepAliveMode(int mode)
+{
+	EnsureUsbInit();
+	if (mode > 0) EnsureKeepAliveThreadStarted();
+	InterlockedExchange(&g_keepAliveMode, (LONG)mode);
+	if (mode >= 2) {
+		InterlockedExchange(&g_keepAlivePulseRequested, 1);
+	}
+	if (g_keepAliveEvent != nullptr) {
+		SetEvent(g_keepAliveEvent);
+	}
+}
+
+static void TriggerUsbKeepAlivePulse()
+{
+	EnsureUsbInit();
+	if (InterlockedCompareExchange(&g_keepAliveMode, 0, 0) > 0 && g_keepAliveEvent != nullptr) {
+		InterlockedExchange(&g_keepAlivePulseRequested, 1);
+		SetEvent(g_keepAliveEvent);
+	}
 }
 
 static void* OpenUsbHandleViaBrokerFallback(const wchar_t* wpath, unsigned long access, unsigned long share, unsigned long disp);
@@ -623,8 +745,25 @@ static BOOL CALLBACK InitUsbGlobals(PINIT_ONCE, PVOID, PVOID*)
 		Windows::ApplicationModel::Core::CoreApplication::Exiting +=
 			ref new Windows::Foundation::EventHandler<Platform::Object^>(
 				[](Platform::Object^, Platform::Object^) {
+					InterlockedExchange(&g_keepAliveMode, 0);
+					InterlockedExchange(&g_keepAliveShutdown, 1);
+					if (g_keepAliveEvent != nullptr) SetEvent(g_keepAliveEvent);
 					if (g_usbMode == 1 || g_usbMode == 2) {
 						ClearUsbCacheInternal();
+					}
+				});
+		Windows::ApplicationModel::Core::CoreApplication::Suspending +=
+			ref new Windows::Foundation::EventHandler<Windows::ApplicationModel::SuspendingEventArgs^>(
+				[](Platform::Object^, Windows::ApplicationModel::SuspendingEventArgs^) {
+					InterlockedExchange(&g_keepAliveMode, 0);
+					if (g_keepAliveEvent != nullptr) SetEvent(g_keepAliveEvent);
+				});
+		Windows::ApplicationModel::Core::CoreApplication::Resuming +=
+			ref new Windows::Foundation::EventHandler<Platform::Object^>(
+				[](Platform::Object^, Platform::Object^) {
+					if (IsDirectUsbMode()) {
+						SetUsbKeepAliveMode(1);
+						TriggerUsbKeepAlivePulse();
 					}
 				});
 	} catch (...) {}
@@ -639,6 +778,8 @@ static void EnsureUsbInit()
 static void ClearUsbCacheOnExit()
 {
 	EnsureUsbInit();
+	InterlockedExchange(&g_keepAliveMode, 0);
+	if (g_keepAliveEvent != nullptr) SetEvent(g_keepAliveEvent);
 	int prevMode = 0;
 	EnterCriticalSection(&g_usbLock);
 	prevMode = g_usbMode;
@@ -1988,12 +2129,14 @@ static void CollectDirOneLevelLocal(
 {
 	std::wstring sep(1, (wchar_t)92);
 	std::wstring normDir = NormalizeSlashWide(dirWin32);
-	outItems.push_back({ (char)68, normDir }); // D
+	bool dirExists = false;
 
 	std::wstring pattern = dirWin32 + sep + (wchar_t)42;
 	WIN32_FIND_DATAW fd = {};
 	HANDLE h = OpenFindFirstAnyW(pattern.c_str(), &fd, FIND_FIRST_EX_LARGE_FETCH);
 	if (h != INVALID_HANDLE_VALUE) {
+		dirExists = true;
+		outItems.push_back({ (char)68, normDir }); // D
 		do {
 			if (IsDotEntry(fd.cFileName)) continue;
 			std::wstring childWin = dirWin32 + sep + fd.cFileName;
@@ -2002,6 +2145,19 @@ static void CollectDirOneLevelLocal(
 			outItems.push_back({ isDir ? (char)68 : (char)70, childNorm }); // D or F
 			if (isDir && outChildDirsWin32 != nullptr) {
 				outChildDirsWin32->push_back(childWin);
+			} else if (!isDir) {
+				LONG probeReady = InterlockedCompareExchange(&g_keepAliveProbeReady, 0, 0);
+				const bool isBig = (fd.nFileSizeHigh > 0 || fd.nFileSizeLow >= 4096u);
+				if (probeReady < 2 && (probeReady == 0 || isBig)) {
+					EnterCriticalSection(&g_usbLock);
+					if (g_usbMode == 3 && !g_usbSrcModsWin32.empty() && childWin.size() > g_usbSrcModsWin32.size()) {
+						if (g_keepAliveProbeFile.empty() || isBig) {
+							g_keepAliveProbeFile = childWin;
+							InterlockedExchange(&g_keepAliveProbeReady, isBig ? 2 : 1);
+						}
+					}
+					LeaveCriticalSection(&g_usbLock);
+				}
 			}
 		} while (FindNextFileW(h, &fd));
 		FindClose(h);
@@ -2009,6 +2165,8 @@ static void CollectDirOneLevelLocal(
 		std::wstring prefixLower;
 		auto folder = ResolveBrokerFolderForWinPathMta(dirWin32, prefixLower);
 		if (folder != nullptr) {
+			dirExists = true;
+			outItems.push_back({ (char)68, normDir }); // D
 			try {
 				auto dirs = WaitOp(folder->GetFoldersAsync(), 15000);
 				auto files = WaitOp(folder->GetFilesAsync(), 15000);
@@ -2043,7 +2201,9 @@ static void CollectDirOneLevelLocal(
 		}
 	}
 
-	outItems.push_back({ (char)73, normDir }); // I = immediate children completely listed!
+	if (dirExists) {
+		outItems.push_back({ (char)73, normDir }); // I = immediate children completely listed!
+	}
 }
 
 static void FlushLocalIndexBatch(const std::vector<LocalIndexItem>& items)
@@ -2548,6 +2708,8 @@ static void StartAsyncUsbSync()
 				g_hasLooseRootMod = hasLooseRoot;
 				LeaveCriticalSection(&g_usbLock);
 
+				SetUsbKeepAliveMode(1);
+
 				// Clean up any leftover SSD cache from older builds asynchronously in background
 				std::thread([]() {
 					ClearUsbCacheInternal();
@@ -2975,6 +3137,97 @@ static bool IsDirectUsbMode()
 	return direct;
 }
 
+static void PreindexModRootsParallel(const char* rootsJoinedUtf8)
+{
+	EnsureUsbInit();
+	if (!rootsJoinedUtf8 || !*rootsJoinedUtf8) return;
+	std::vector<std::wstring> rawRoots = SplitLinesWide(rootsJoinedUtf8);
+	if (rawRoots.empty()) return;
+
+	static const wchar_t* kAssetSubDirs[12] = {
+		L"images", L"sounds", L"music", L"songs",
+		L"scripts", L"stages", L"shaders", L"videos",
+		L"custom_events", L"custom_notetypes", L"data", L"fonts"
+	};
+
+	std::wstring sep(1, (wchar_t)92);
+	struct IndexJob {
+		std::wstring dir;
+		int depth;
+	};
+	std::deque<IndexJob> queue;
+	std::vector<LocalIndexItem> rootDiscoverBatch;
+
+	for (auto& r : rawRoots) {
+		for (auto& c : r) { if (c == (wchar_t)47) c = (wchar_t)92; }
+		while (r.size() > 3 && r.back() == (wchar_t)92) r.pop_back();
+		if (r.empty()) continue;
+
+		WIN32_FILE_ATTRIBUTE_DATA rFad = {};
+		if (!GetAttrsAnyW(r.c_str(), &rFad) || (rFad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+			continue;
+		}
+		rootDiscoverBatch.push_back({ (char)68, NormalizeSlashWide(r) });
+
+		for (int si = 0; si < 12; ++si) {
+			std::wstring subDir = r + sep + kAssetSubDirs[si];
+			WIN32_FILE_ATTRIBUTE_DATA sFad = {};
+			if (GetAttrsAnyW(subDir.c_str(), &sFad) && (sFad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+				queue.push_back({ subDir, 0 });
+			}
+		}
+	}
+	FlushLocalIndexBatch(rootDiscoverBatch);
+
+	if (queue.empty()) return;
+
+	CRITICAL_SECTION qCs;
+	InitializeCriticalSection(&qCs);
+
+	const size_t kWorkers = 6u;
+	std::vector<std::thread> workers;
+	workers.reserve(kWorkers);
+	for (size_t w = 0; w < kWorkers; ++w) {
+		workers.emplace_back([&]() {
+			std::vector<LocalIndexItem> localBatch;
+			localBatch.reserve(64);
+			for (;;) {
+				IndexJob job;
+				EnterCriticalSection(&qCs);
+				if (queue.empty()) {
+					LeaveCriticalSection(&qCs);
+					break;
+				}
+				job = std::move(queue.front());
+				queue.pop_front();
+				LeaveCriticalSection(&qCs);
+
+				std::wstring normLower = ToLowerWide(NormalizeSlashWide(job.dir));
+				bool alreadyIndexed = false;
+				EnterCriticalSection(&g_usbLock);
+				alreadyIndexed = (g_recordedIndexedDirsLower.find(normLower) != g_recordedIndexedDirsLower.end());
+				LeaveCriticalSection(&g_usbLock);
+				if (alreadyIndexed) continue;
+
+				localBatch.clear();
+				std::vector<std::wstring> childDirs;
+				CollectDirOneLevelLocal(job.dir, localBatch, (job.depth < 4) ? &childDirs : nullptr);
+				FlushLocalIndexBatch(localBatch);
+
+				if (job.depth < 4 && !childDirs.empty()) {
+					EnterCriticalSection(&qCs);
+					for (const auto& cd : childDirs) {
+						queue.push_back({ cd, job.depth + 1 });
+					}
+					LeaveCriticalSection(&qCs);
+				}
+			}
+		});
+	}
+	for (auto& th : workers) th.join();
+	DeleteCriticalSection(&qCs);
+}
+
 } // namespace psych_uwp_usb
 
 extern "C" void* PsychUwpResolveStorageFileForPath(const wchar_t* wpath)
@@ -3125,6 +3378,32 @@ class StorageUtil
 	public static function isDirectUsbMode():Bool
 	{
 		return untyped __cpp__('psych_uwp_usb::IsDirectUsbMode()');
+	}
+
+	public static function setUSBKeepAliveMode(mode:Int):Void
+	{
+		untyped __cpp__('psych_uwp_usb::SetUsbKeepAliveMode({0})', mode);
+	}
+
+	public static function triggerUSBKeepAlivePulse():Void
+	{
+		untyped __cpp__('psych_uwp_usb::TriggerUsbKeepAlivePulse()');
+	}
+
+	public static function preindexModRootsParallel(roots:Array<String>):Void
+	{
+		if (roots == null || roots.length == 0)
+			return;
+		var cleaned:Array<String> = [];
+		for (r in roots)
+		{
+			if (r != null && r.trim().length > 0)
+				cleaned.push(r.trim());
+		}
+		if (cleaned.length == 0)
+			return;
+		final joined:String = cleaned.join('\n');
+		untyped __cpp__('psych_uwp_usb::PreindexModRootsParallel({0}.utf8_str())', joined);
 	}
 
 	public static function listDirEntriesFromApp(dirPath:String):String

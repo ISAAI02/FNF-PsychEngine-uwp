@@ -200,6 +200,12 @@ class Main extends Sprite
 			Application.current.window.onFocusOut.add(function()
 			{
 				HapticUtil.stop(false);
+				StorageUtil.setUSBKeepAliveMode(0);
+			});
+			Application.current.window.onFocusIn.add(function()
+			{
+				StorageUtil.setUSBKeepAliveMode(Std.isOfType(FlxG.state, states.PlayState) ? 2 : 1);
+				StorageUtil.triggerUSBKeepAlivePulse();
 			});
 			Application.current.window.onClose.add(function()
 			{

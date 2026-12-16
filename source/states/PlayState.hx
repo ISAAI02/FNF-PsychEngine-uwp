@@ -305,6 +305,7 @@ class PlayState extends MusicBeatState
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
 		HapticUtil.resetNoteHits();
 		#if (winrt && MODS_ALLOWED) Paths.preindexActiveModAssets(); #end
+		#if winrt StorageUtil.setUSBKeepAliveMode(2); #end
 		#if (winrt && VIDEOS_ALLOWED && hxvlc) hxvlc.openfl.Video.prewarmUwpResources(); #end
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
@@ -3334,6 +3335,9 @@ class PlayState extends MusicBeatState
 	}
 
 	override function destroy() {
+		#if winrt
+		StorageUtil.setUSBKeepAliveMode(1);
+		#end
 		isExiting = true;
 		shutdownThread = true;
 		if (FlxG.sound.music != null)

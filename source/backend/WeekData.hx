@@ -3,6 +3,10 @@ package backend;
 import lime.utils.Assets;
 import openfl.utils.Assets as OpenFlAssets;
 import haxe.Json;
+#if (sys && target.threaded)
+import sys.thread.Mutex;
+import sys.thread.Thread;
+#end
 
 typedef WeekFile =
 {
@@ -24,10 +28,16 @@ class WeekData {
 	public static var weeksLoaded:Map<String, WeekData> = new Map<String, WeekData>();
 	public static var weeksList:Array<String> = [];
 	public static var parsedWeekFileCache:Map<String, WeekFile> = new Map<String, WeekFile>();
+	#if (sys && target.threaded)
+	private static var _weekCacheMutex:Mutex = new Mutex();
+	#end
 
 	public static function clearCache():Void
 	{
+		#if (sys && target.threaded) _weekCacheMutex.acquire(); #end
 		parsedWeekFileCache.clear();
+		_prewarmStarted = false;
+		#if (sys && target.threaded) _weekCacheMutex.release(); #end
 	}
 	private static var _prewarmStarted:Bool = false;
 	public var folder:String = '';
@@ -87,22 +97,84 @@ class WeekData {
 	public static function prewarmWeekFilesAsync():Void
 	{
 		#if (winrt && MODS_ALLOWED && target.threaded)
+		_weekCacheMutex.acquire();
 		if (_prewarmStarted)
+		{
+			_weekCacheMutex.release();
 			return;
+		}
 		_prewarmStarted = true;
+		_weekCacheMutex.release();
 
-		sys.thread.Thread.create(function()
+		var dirs:Array<String> = [Paths.mods()];
+		for (mod in Mods.parseList().enabled)
+			dirs.push(Paths.mods(mod + '/'));
+
+		if (dirs.length == 0)
+			return;
+
+		var workMutex:Mutex = new Mutex();
+		var nextDirIdx:Int = 0;
+		var workerCount:Int = Std.int(Math.min(4, dirs.length));
+
+		var parseAndCacheWeek:String->Void = function(wkPath:String):Void
 		{
 			try
 			{
-				var dirs:Array<String> = [Paths.mods()];
-				for (mod in Mods.parseList().enabled)
-					dirs.push(Paths.mods(mod + '/'));
+				_weekCacheMutex.acquire();
+				var alreadyParsed:Bool = parsedWeekFileCache.exists(wkPath);
+				_weekCacheMutex.release();
+				if (alreadyParsed)
+					return;
 
-				for (dir in dirs)
+				if (!Paths.fastModOrDiskExists(wkPath))
+					return;
+				var rawJson:String = Paths.getCachedText(wkPath);
+				if (rawJson == null || rawJson.length == 0)
+					return;
+
+				var parsed:WeekFile = null;
+				try {
+					parsed = cast Json.parse(rawJson);
+				} catch (_:Dynamic) {
+					_weekCacheMutex.acquire();
+					try { parsed = cast tjson.TJSON.parse(rawJson); } catch (_:Dynamic) {}
+					_weekCacheMutex.release();
+				}
+
+				if (parsed != null)
 				{
+					_weekCacheMutex.acquire();
+					parsedWeekFileCache.set(wkPath, parsed);
+					_weekCacheMutex.release();
+				}
+			}
+			catch (_:Dynamic) {}
+		};
+
+		for (_ in 0...workerCount)
+		{
+			Thread.create(function()
+			{
+				while (true)
+				{
+					workMutex.acquire();
+					var idx:Int = nextDirIdx++;
+					workMutex.release();
+					if (idx >= dirs.length)
+						break;
+
+					var dir:String = dirs[idx];
 					try
 					{
+						var packPath:String = dir + 'pack.json';
+						if (Paths.fastExists(packPath))
+							Paths.getCachedText(packPath);
+
+						var achievePath:String = dir + 'data/achievements.json';
+						if (Paths.fastExists(achievePath))
+							Paths.getCachedText(achievePath);
+
 						var weekDir:String = dir + 'weeks/';
 						if (!Paths.fastExists(weekDir))
 							continue;
@@ -117,11 +189,7 @@ class WeekData {
 								{
 									var name:String = line.trim();
 									if (name.length > 0)
-									{
-										var wkPath:String = weekDir + name + '.json';
-										if (Paths.fastExists(wkPath))
-											Paths.getCachedText(wkPath);
-									}
+										parseAndCacheWeek(weekDir + name + '.json');
 								}
 							}
 						}
@@ -132,15 +200,14 @@ class WeekData {
 							{
 								var p:String = haxe.io.Path.join([weekDir, file]);
 								if (!Paths.fastIsDirectory(p))
-									Paths.getCachedText(p);
+									parseAndCacheWeek(p);
 							}
 						}
 					}
 					catch (_:Dynamic) {}
 				}
-			}
-			catch (_:Dynamic) {}
-		});
+			});
+		}
 		#end
 	}
 
@@ -164,6 +231,11 @@ class WeekData {
 			for (j in 0...directories.length) {
 				var fileToCheck:String = directories[j] + 'weeks/' + sexList[i] + '.json';
 				if(!weeksLoaded.exists(sexList[i])) {
+					#if MODS_ALLOWED
+					if(!Paths.fastModOrDiskExists(fileToCheck) && !(fileToCheck.startsWith('assets/') && OpenFlAssets.exists(fileToCheck))) continue;
+					#else
+					if(!OpenFlAssets.exists(fileToCheck)) continue;
+					#end
 					var week:WeekFile = getWeekFile(fileToCheck);
 					if(week != null) {
 						var weekFile:WeekData = new WeekData(week, sexList[i]);
@@ -234,8 +306,14 @@ class WeekData {
 	}
 
 	private static function getWeekFile(path:String):WeekFile {
+		#if (sys && target.threaded) _weekCacheMutex.acquire(); #end
 		if (parsedWeekFileCache.exists(path))
-			return parsedWeekFileCache.get(path);
+		{
+			var cached:WeekFile = parsedWeekFileCache.get(path);
+			#if (sys && target.threaded) _weekCacheMutex.release(); #end
+			return cached;
+		}
+		#if (sys && target.threaded) _weekCacheMutex.release(); #end
 
 		var rawJson:String = null;
 		#if MODS_ALLOWED
@@ -259,7 +337,9 @@ class WeekData {
 				parsed = cast tjson.TJSON.parse(rawJson);
 			}
 		}
+		#if (sys && target.threaded) _weekCacheMutex.acquire(); #end
 		parsedWeekFileCache.set(path, parsed);
+		#if (sys && target.threaded) _weekCacheMutex.release(); #end
 		return parsed;
 	}
 

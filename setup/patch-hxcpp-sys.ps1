@@ -41,10 +41,10 @@ if (-not (Test-Path $fileCpp)) {
 #      _hx_std_sys_file_type(GetFileAttributesExFromAppW)
 # ============================================================================
 $sysText = [System.IO.File]::ReadAllText($sysCpp)
-if (($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) -and -not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) {
+if (($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) -and -not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V4")) {
     if (Test-Path (Join-Path $hxcppRoot ".git")) {
         & git -C $hxcppRoot checkout -- "src/hx/libs/std/Sys.cpp"
-        Write-Host "[Reset] Restored clean Sys.cpp from git before applying V3 patch"
+        Write-Host "[Reset] Restored clean Sys.cpp from git before applying V4 patch"
         $sysText = [System.IO.File]::ReadAllText($sysCpp)
     } else {
         $sysText = $sysText.Replace("#include <fileapifromapp.h>", "#include <windows.h>`r`n#include <fileapifromapp.h>")
@@ -52,7 +52,7 @@ if (($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PS
 }
 $sysModified = $false
 
-if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) {
+if (-not $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V4")) {
     $sysHelper = @'
 #include <string>
 #ifdef HX_WINRT
@@ -88,12 +88,13 @@ static time_t hx_winrt_filetime_to_timet(const FILETIME &ft)
    return (time_t)((ticks - EPOCH_DIFF) / 10000000ULL);
 }
 #endif
-// PSYCH_UWP_FROMAPP_SYS_V3
+// PSYCH_UWP_FROMAPP_SYS_V4
 '@
     $anchor = "#include <locale.h>"
-    if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2")) {
-        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_HELPER", "// PSYCH_UWP_FROMAPP_SYS_V3")
-        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_V2", "// PSYCH_UWP_FROMAPP_SYS_V3")
+    if ($sysText.Contains("PSYCH_UWP_FROMAPP_SYS_HELPER") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V2") -or $sysText.Contains("PSYCH_UWP_FROMAPP_SYS_V3")) {
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_HELPER", "// PSYCH_UWP_FROMAPP_SYS_V4")
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_V2", "// PSYCH_UWP_FROMAPP_SYS_V4")
+        $sysText = $sysText.Replace("// PSYCH_UWP_FROMAPP_SYS_V3", "// PSYCH_UWP_FROMAPP_SYS_V4")
         $sysModified = $true
     } elseif ($sysText.Contains($anchor)) {
         $idx = $sysText.IndexOf($anchor)
@@ -132,12 +133,14 @@ Array<String> _hx_std_sys_read_dir( String p )
 
    WIN32_FIND_DATAW d = {};
    hx::EnterGCFreeZone();
-   HANDLE handle = FindFirstFileExW(searchPath.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
 #ifdef HX_WINRT
+   HANDLE handle = FindFirstFileExFromAppW(searchPath.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
    if( handle == INVALID_HANDLE_VALUE )
    {
-      handle = FindFirstFileExFromAppW(searchPath.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
+      handle = FindFirstFileExW(searchPath.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
    }
+#else
+   HANDLE handle = FindFirstFileExW(searchPath.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
 #endif
    if( handle == INVALID_HANDLE_VALUE )
    {
@@ -209,15 +212,16 @@ bool _hx_std_sys_exists( String path )
    const wchar_t * wpath = path.wchar_str(&wbuf);
    if (!wpath || !*wpath) return false;
    hx::EnterGCFreeZone();
-   bool result = GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES;
+   bool result = false;
    #ifdef HX_WINRT
-   if (!result)
    {
       std::wstring norm = hx_winrt_norm_path(wpath);
       WIN32_FILE_ATTRIBUTE_DATA fad = {};
       result = GetFileAttributesExFromAppW(norm.c_str(), GetFileExInfoStandard, &fad) != FALSE;
    }
+   if (!result)
    #endif
+   result = GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES;
 #else
    struct stat st;
    hx::EnterGCFreeZone();
@@ -259,13 +263,6 @@ Dynamic _hx_std_sys_stat( String path )
          std::wstring norm =
          #ifdef HX_WINRT
             hx_winrt_norm_path(wpathStat);
-         #else
-            std::wstring(wpathStat);
-         #endif
-         err = (_wstat(norm.c_str(), &s) != 0);
-         #ifdef HX_WINRT
-         if (err)
-         {
             WIN32_FILE_ATTRIBUTE_DATA fad = {};
             if (GetFileAttributesExFromAppW(norm.c_str(), GetFileExInfoStandard, &fad))
             {
@@ -278,7 +275,13 @@ Dynamic _hx_std_sys_stat( String path )
                s.st_nlink = 1;
                err = false;
             }
-         }
+            else
+            {
+               err = (_wstat(norm.c_str(), &s) != 0);
+            }
+         #else
+            std::wstring(wpathStat);
+            err = (_wstat(norm.c_str(), &s) != 0);
          #endif
       }
       else
@@ -342,20 +345,16 @@ String _hx_std_sys_file_type( String path )
          std::wstring norm =
          #ifdef HX_WINRT
             hx_winrt_norm_path(wpathType);
-         #else
-            std::wstring(wpathType);
-         #endif
-         err = (_wstat(norm.c_str(), &s) != 0);
-         #ifdef HX_WINRT
-         if (err)
-         {
             WIN32_FILE_ATTRIBUTE_DATA fad = {};
             if (GetFileAttributesExFromAppW(norm.c_str(), GetFileExInfoStandard, &fad))
             {
                hx::ExitGCFreeZone();
                return (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? HX_CSTRING("dir") : HX_CSTRING("file");
             }
-         }
+            err = (_wstat(norm.c_str(), &s) != 0);
+         #else
+            std::wstring(wpathType);
+            err = (_wstat(norm.c_str(), &s) != 0);
          #endif
       }
       else
@@ -579,14 +578,14 @@ void  _hx_std_sys_rename( String path, String newname )
 #      (_wfopen first, falling back to CreateFile2FromAppW + broker handle fallback + 64KB buffer)
 # ============================================================================
 $fileText = [System.IO.File]::ReadAllText($fileCpp)
-if ($fileText.Contains("PSYCH_UWP_FROMAPP_FILE") -and -not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V4")) {
+if ($fileText.Contains("PSYCH_UWP_FROMAPP_FILE") -and -not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V5")) {
     if (Test-Path (Join-Path $hxcppRoot ".git")) {
         & git -C $hxcppRoot checkout -- "src/hx/libs/std/File.cpp"
-        Write-Host "[Reset] Restored clean File.cpp from git before applying V4 patch"
+        Write-Host "[Reset] Restored clean File.cpp from git before applying V5 patch"
         $fileText = [System.IO.File]::ReadAllText($fileCpp)
     }
 }
-if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V4")) {
+if (-not $fileText.Contains("PSYCH_UWP_FROMAPP_FILE_V5")) {
     $fileHelper = @'
 #ifdef NEKO_WINDOWS
 #   include <windows.h>
@@ -602,14 +601,6 @@ extern PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn;
 static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
 {
    if (!wpath || !*wpath || !wmode || !*wmode) return 0;
-   FILE *fp = _wfopen(wpath, wmode);
-   if (fp) return fp;
-
-   std::wstring norm(wpath);
-   for (size_t i = 0; i < norm.size(); ++i)
-   {
-      if (norm[i] == L'/') norm[i] = L'\\';
-   }
 
    DWORD access = GENERIC_READ;
    DWORD disp = OPEN_EXISTING;
@@ -642,6 +633,24 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
    }
    osfFlags |= (hasB ? _O_BINARY : _O_TEXT);
 
+   const bool isReadOnly = (!hasW && !hasA && !hasPlus);
+   const bool isDriveAbs = (wpath[0] != 0 && wpath[1] == L':' && (wpath[2] == L'\\' || wpath[2] == L'/'));
+   if (!isReadOnly || !isDriveAbs)
+   {
+      FILE *fpLocal = _wfopen(wpath, wmode);
+      if (fpLocal)
+      {
+         if (isReadOnly) setvbuf(fpLocal, NULL, _IOFBF, 262144);
+         return fpLocal;
+      }
+   }
+
+   std::wstring norm(wpath);
+   for (size_t i = 0; i < norm.size(); ++i)
+   {
+      if (norm[i] == L'/') norm[i] = L'\\';
+   }
+
    CREATEFILE2_EXTENDED_PARAMETERS ext = {};
    ext.dwSize = sizeof(ext);
    ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
@@ -662,7 +671,19 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
    {
       h = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
    }
-   if (h == INVALID_HANDLE_VALUE) return 0;
+   if (h == INVALID_HANDLE_VALUE)
+   {
+      if (isReadOnly && isDriveAbs)
+      {
+         FILE *fpFallback = _wfopen(wpath, wmode);
+         if (fpFallback)
+         {
+            setvbuf(fpFallback, NULL, _IOFBF, 262144);
+            return fpFallback;
+         }
+      }
+      return 0;
+   }
 
    int fd = _open_osfhandle((intptr_t)h, osfFlags);
    if (fd == -1)
@@ -670,15 +691,15 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
       CloseHandle(h);
       return 0;
    }
-   fp = _wfdopen(fd, wmode);
+   FILE *fp = _wfdopen(fd, wmode);
    if (!fp)
    {
       _close(fd);
       return 0;
    }
-   if (!hasW && !hasA && !hasPlus)
+   if (isReadOnly)
    {
-      setvbuf(fp, NULL, _IOFBF, 65536);
+      setvbuf(fp, NULL, _IOFBF, 262144);
    }
    return fp;
 }
@@ -687,7 +708,7 @@ static FILE *hx_winrt_wfopen_fromapp(const wchar_t *wpath, const wchar_t *wmode)
 #      define HX_WFOPEN_CALL(p, m) _wfopen((p), (m))
 #   endif
 #endif
-// PSYCH_UWP_FROMAPP_FILE_V4
+// PSYCH_UWP_FROMAPP_FILE_V5
 '@
     $winAnchorPattern = '#ifdef\s+NEKO_WINDOWS\s*#\s*include\s*<windows\.h>\s*#endif'
     if ($fileText -notmatch $winAnchorPattern) {

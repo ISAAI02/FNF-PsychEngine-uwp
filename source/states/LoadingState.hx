@@ -525,6 +525,10 @@ class LoadingState extends MusicBeatState
 	static var initialThreadCompleted:Bool = true;
 	static var dontPreloadDefaultVoices:Bool = false;
 	static var charPrepMutex:Mutex = null;
+	static var _prepGen:Int = 0;
+	static var _songPrewarmFolder:String = '';
+	static var _songPrewarmStage:String = '';
+	static var _songPrewarmRoots:Array<String> = [];
 	static function _startPool()
 	{
 		if (threadPool != null) return;
@@ -576,6 +580,7 @@ class LoadingState extends MusicBeatState
 	{
 		if(PlayState.SONG == null)
 		{
+			_prepGen++;
 			imagesToPrepare = [];
 			soundsToPrepare = [];
 			musicToPrepare = [];
@@ -592,9 +597,11 @@ class LoadingState extends MusicBeatState
 		}
 
 		#if winrt
+		StorageUtil.setUSBKeepAliveMode(2);
 		var targets = collectActiveModsAndSongs();
 		if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
 		{
+			_prepGen++;
 			var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
 			imagesToPrepare = [];
 			soundsToPrepare = [];
@@ -621,6 +628,7 @@ class LoadingState extends MusicBeatState
 	{
 		if (PlayState.SONG == null)
 		{
+			_prepGen++;
 			initialThreadCompleted = true;
 			return;
 		}
@@ -630,7 +638,11 @@ class LoadingState extends MusicBeatState
 		soundsToPrepare = [];
 		musicToPrepare = [];
 		songsToPrepare = [];
+		loaded = 0;
+		loadMax = 0;
 
+		final myGen:Int = ++_prepGen;
+		final runAsync:Bool = #if (SHOW_LOADING_SCREEN && target.threaded) true #else isIntrusive #end;
 		initialThreadCompleted = false;
 		var prepMutex:Mutex = new Mutex();
 		charPrepMutex = prepMutex;
@@ -638,11 +650,13 @@ class LoadingState extends MusicBeatState
 		var threadsMax:Int = 0;
 		function completedThread()
 		{
+			if (myGen != _prepGen)
+				return;
 			prepMutex.acquire();
 			threadsCompleted++;
 			var allDone:Bool = (threadsCompleted == threadsMax);
 			prepMutex.release();
-			if(allDone)
+			if(allDone && myGen == _prepGen)
 			{
 				clearInvalids();
 				startThreads();
@@ -652,10 +666,33 @@ class LoadingState extends MusicBeatState
 
 		var song:SwagSong = PlayState.SONG;
 		var folder:String = Paths.formatToSongPath(Song.loadedSongName);
+		_songPrewarmFolder = folder;
+		_songPrewarmStage = (song.stage != null) ? song.stage : '';
+		#if (winrt && MODS_ALLOWED)
+		var capturedRoots:Array<String> = [];
+		if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
+			capturedRoots.push(Paths.mods(Mods.currentModDirectory));
+		for (gm in Mods.getGlobalMods())
+		{
+			var gp:String = Paths.mods(gm);
+			if (gp != null && !capturedRoots.contains(gp))
+				capturedRoots.push(gp);
+		}
+		var baseModRoot:String = Paths.mods();
+		if (baseModRoot != null && !capturedRoots.contains(baseModRoot))
+			capturedRoots.push(baseModRoot);
+		_songPrewarmRoots = capturedRoots;
+		#else
+		_songPrewarmRoots = [];
+		#end
 		new Future<Bool>(() -> {
+			if (myGen != _prepGen)
+				return false;
 			#if (winrt && MODS_ALLOWED)
 			Paths.preindexActiveModAssets();
 			#end
+			if (myGen != _prepGen)
+				return false;
 			// LOAD NOTE IMAGE
 			var noteSkin:String = Note.defaultNoteSkin;
 			if(PlayState.SONG.arrowSkin != null && PlayState.SONG.arrowSkin.length > 1) noteSkin = PlayState.SONG.arrowSkin;
@@ -710,10 +747,13 @@ class LoadingState extends MusicBeatState
 			}
 			catch(e:Dynamic) {}
 			return true;
-		}, isIntrusive)
+		}, runAsync)
 		.then((_) -> new Future<Bool>(() -> {
+			if (myGen != _prepGen)
+				return false;
 			if (song.stage == null || song.stage.length < 1)
 				song.stage = StageData.vanillaSongStage(folder);
+			_songPrewarmStage = song.stage;
 
 			var stageData:StageFile = StageData.getStageFile(song.stage);
 			if (stageData != null)
@@ -825,14 +865,14 @@ class LoadingState extends MusicBeatState
 				});
 			}
 
-			if(threadsMax == 0)
+			if(threadsMax == 0 && myGen == _prepGen)
 			{
 				clearInvalids();
 				startThreads();
 				initialThreadCompleted = true;
 			}
 			return true;
-		}, isIntrusive))
+		}, runAsync))
 		.onError((err:Dynamic) -> {
 			trace('ERROR! while preparing song: $err');
 		});
@@ -895,16 +935,101 @@ class LoadingState extends MusicBeatState
 	public static function startThreads()
 	{
 		mutex = new Mutex();
+		#if (winrt && MODS_ALLOWED)
+		loadMax = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length + 1;
+		#else
 		loadMax = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
+		#end
 		loaded = 0;
 
 		//then start threads
 		_threadFunc();
 	}
 
+	#if (winrt && MODS_ALLOWED)
+	static function prewarmSongScriptsAndXmls(roots:Array<String>, songFolder:String, stageName:String, imgKeys:Array<String>):Bool
+	{
+		try
+		{
+			inline function prewarmDirScripts(dir:String, depth:Int, maxDepth:Int):Void
+			{
+				if (depth > maxDepth || !Paths.fastIsDirectory(dir))
+					return;
+				for (entry in Paths.readDirectory(dir))
+				{
+					var child:String = dir + '/' + entry;
+					if (Paths.fastIsDirectory(child))
+					{
+						if (depth < maxDepth)
+						{
+							for (subEntry in Paths.readDirectory(child))
+							{
+								var subChild:String = child + '/' + subEntry;
+								if (!Paths.fastIsDirectory(subChild))
+								{
+									var sl:String = subEntry.toLowerCase();
+									if (sl.endsWith('.lua') || sl.endsWith('.hx') || sl.endsWith('.json') || sl.endsWith('.txt'))
+										try { Paths.getCachedText(subChild); } catch (_:Dynamic) {}
+								}
+							}
+						}
+					}
+					else
+					{
+						var lower:String = entry.toLowerCase();
+						if (lower.endsWith('.lua') || lower.endsWith('.hx') || lower.endsWith('.json') || lower.endsWith('.txt'))
+							try { Paths.getCachedText(child); } catch (_:Dynamic) {}
+					}
+				}
+			}
+
+			for (rawRoot in roots)
+			{
+				if (rawRoot == null || rawRoot.length == 0) continue;
+				var root:String = haxe.io.Path.removeTrailingSlashes(rawRoot.replace('\\', '/'));
+				if (!Paths.fastIsDirectory(root)) continue;
+
+				if (songFolder != null && songFolder.length > 0)
+					prewarmDirScripts(root + '/data/' + songFolder, 0, 1);
+
+				prewarmDirScripts(root + '/scripts', 0, 2);
+				prewarmDirScripts(root + '/custom_events', 0, 1);
+				prewarmDirScripts(root + '/custom_notetypes', 0, 1);
+
+				if (stageName != null && stageName.length > 0)
+				{
+					for (ext in ['.json', '.lua', '.hx'])
+					{
+						var sp:String = root + '/stages/' + stageName + ext;
+						if (Paths.fastExists(sp))
+							try { Paths.getCachedText(sp); } catch (_:Dynamic) {}
+					}
+				}
+
+				for (imgKey in imgKeys)
+				{
+					if (imgKey == null || imgKey.length == 0) continue;
+					var xp:String = root + '/images/' + imgKey + '.xml';
+					if (Paths.fastExists(xp))
+						try { Paths.getCachedText(xp); } catch (_:Dynamic) {}
+				}
+			}
+		}
+		catch (_:Dynamic) {}
+		return true;
+	}
+	#end
+
 	static function _threadFunc()
 	{
 		_startPool();
+		#if (winrt && MODS_ALLOWED)
+		final prewarmRoots:Array<String> = _songPrewarmRoots.copy();
+		final prewarmSong:String = _songPrewarmFolder;
+		final prewarmStage:String = _songPrewarmStage;
+		final prewarmImgs:Array<String> = imagesToPrepare.copy();
+		initThread(() -> prewarmSongScriptsAndXmls(prewarmRoots, prewarmSong, prewarmStage, prewarmImgs), 'mod scripts/xmls');
+		#end
 		for (sound in soundsToPrepare) initThread(() -> preloadSound('sounds/$sound'), 'sound $sound');
 		for (music in musicToPrepare) initThread(() -> preloadSound('music/$music'), 'music $music');
 		for (song in songsToPrepare) initThread(() -> preloadSound(song, 'songs', true, false), 'song $song');
