@@ -53,6 +53,10 @@
 	<!--UWP / Xbox Series X|S-specific-->
 	<window if="winrt" fps="60" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-shaders="true" require-shaders="true" />
 	<undefine name="lime-curl" if="winrt" />
+	<!-- Xbox Series X|S Zen 2 native AVX2 instructions + generational/big-block GC (zero mod-logic changes) -->
+	<haxedef name="MSVC_ARCH" value="AVX2" if="winrt" unless="debug" />
+	<haxedef name="HXCPP_GC_GENERATIONAL" if="winrt" />
+	<haxedef name="HXCPP_GC_BIG_BLOCKS" if="winrt" />
 
 	<!--Switch-specific-->
 	<window if="switch" orientation="landscape" fullscreen="true" width="0" height="0" resizable="true" />

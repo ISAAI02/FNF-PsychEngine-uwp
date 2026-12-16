@@ -26,6 +26,14 @@ import backend.Highscore;
 @:cppInclude('./external/gamemode_client.h')
 @:cppFileCode('#define GAMEMODE_AUTO')
 #end
+#if (cpp && winrt)
+@:cppFileCode('
+#include <Windows.h>
+static void psych_uwp_boost_main_thread() {
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+}
+')
+#end
 
 // // // // // // // // //
 class Main extends Sprite
@@ -50,6 +58,12 @@ class Main extends Sprite
 		Lib.current.addChild(new Main());
 		#if cpp
 		cpp.NativeGc.enable(true);
+		#if winrt
+		untyped __cpp__('psych_uwp_boost_main_thread()');
+		cpp.NativeGc.setMinimumWorkingMemory(256 * 1024 * 1024);
+		cpp.NativeGc.setMinimumFreeSpace(64 * 1024 * 1024);
+		cpp.NativeGc.setTargetFreeSpacePercentage(100);
+		#end
 		#elseif hl
 		hl.Gc.enable(true);
 		#end

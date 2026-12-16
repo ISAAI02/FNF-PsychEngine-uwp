@@ -6,6 +6,7 @@ import flxanimate.frames.FlxAnimateFrames;
 import flxanimate.data.AnimationData;
 import flxanimate.FlxAnimate as OriginalFlxAnimate;
 
+@:access(flxanimate.FlxAnimate)
 @:access(openfl.geom.Rectangle)
 class PsychFlxAnimate extends OriginalFlxAnimate
 {
@@ -109,11 +110,37 @@ class PsychFlxAnimate extends OriginalFlxAnimate
 		super.draw();
 	}
 
+	override function limbOnScreen(limb:flixel.graphics.frames.FlxFrame, m:flixel.math.FlxMatrix, ?Camera:flixel.FlxCamera = null):Bool
+	{
+		if (Camera == null)
+			Camera = flixel.FlxG.camera;
+		if (limb == null || limb.frame == null || rect == null)
+			return false;
+
+		limb.frame.copyToFlash(rect);
+		rect.offset(-rect.x, -rect.y);
+		rect.__transform(rect, m);
+		_point.copyFromFlash(rect.topLeft);
+
+		if (_indicator != limb && _pivot != limb)
+			_flashRect = _flashRect.union(rect);
+
+		if (Camera == null)
+			return true;
+
+		var marginX:Float = Math.max(256.0, Camera.width * 0.5);
+		var marginY:Float = Math.max(256.0, Camera.height * 0.5);
+		return (_point.x + rect.width >= Camera.viewMarginLeft - marginX)
+			&& (_point.x <= Camera.viewMarginRight + marginX)
+			&& (_point.y + rect.height >= Camera.viewMarginTop - marginY)
+			&& (_point.y <= Camera.viewMarginBottom + marginY);
+	}
+
 	override function destroy()
 	{
 		if(anim != null)
 		{
-			anim.isPlaying = false;
+			anim.pause();
 			anim.curInstance = FlxDestroyUtil.destroy(anim.curInstance);
 			anim.stageInstance = FlxDestroyUtil.destroy(anim.stageInstance);
 			if(anim.metadata != null)
