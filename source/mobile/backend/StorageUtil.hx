@@ -711,6 +711,9 @@ static void EnsureKeepAliveThreadStarted()
 	}).detach();
 }
 
+static void EnsureUsbInit();
+static bool IsDirectUsbMode();
+
 static void SetUsbKeepAliveMode(int mode)
 {
 	EnsureUsbInit();
