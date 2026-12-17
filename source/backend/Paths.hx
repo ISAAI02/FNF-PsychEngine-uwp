@@ -46,7 +46,17 @@ class Paths
 		'assets/shared/music/breakfast.$SOUND_EXT',
 		'assets/shared/sounds/scrollMenu.$SOUND_EXT',
 		'assets/shared/sounds/confirmMenu.$SOUND_EXT',
-		'assets/shared/sounds/cancelMenu.$SOUND_EXT'
+		'assets/shared/sounds/cancelMenu.$SOUND_EXT',
+		'images/alphabet.png',
+		'images/menuBG.png',
+		'images/menuDesat.png',
+		'images/menuBGMagenta.png',
+		'images/mainmenu/menu_story_mode.png',
+		'images/mainmenu/menu_freeplay.png',
+		'images/mainmenu/menu_mods.png',
+		'images/mainmenu/menu_credits.png',
+		'images/mainmenu/menu_achievements.png',
+		'images/mainmenu/menu_options.png'
 	];
 	// haya I love you for the base cache dump I took to the max
 	public static function clearUnusedMemory(majorGc:Bool = false)

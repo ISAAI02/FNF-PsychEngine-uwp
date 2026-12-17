@@ -3187,7 +3187,7 @@ static void PreindexModRootsParallel(const char* rootsJoinedUtf8)
 	CRITICAL_SECTION qCs;
 	InitializeCriticalSection(&qCs);
 
-	const size_t kWorkers = 6u;
+	const size_t kWorkers = 2u;
 	std::vector<std::thread> workers;
 	workers.reserve(kWorkers);
 	for (size_t w = 0; w < kWorkers; ++w) {

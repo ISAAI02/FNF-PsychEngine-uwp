@@ -28,6 +28,8 @@ class WeekData {
 	public static var weeksLoaded:Map<String, WeekData> = new Map<String, WeekData>();
 	public static var weeksList:Array<String> = [];
 	public static var parsedWeekFileCache:Map<String, WeekFile> = new Map<String, WeekFile>();
+	public static var weeksDirty:Bool = true;
+	private static var _lastLoadedStoryMode:Null<Bool> = null;
 	#if (sys && target.threaded)
 	private static var _weekCacheMutex:Mutex = new Mutex();
 	#end
@@ -37,6 +39,8 @@ class WeekData {
 		#if (sys && target.threaded) _weekCacheMutex.acquire(); #end
 		parsedWeekFileCache.clear();
 		_prewarmStarted = false;
+		weeksDirty = true;
+		_lastLoadedStoryMode = null;
 		#if (sys && target.threaded) _weekCacheMutex.release(); #end
 	}
 	private static var _prewarmStarted:Bool = false;
@@ -115,7 +119,7 @@ class WeekData {
 
 		var workMutex:Mutex = new Mutex();
 		var nextDirIdx:Int = 0;
-		var workerCount:Int = Std.int(Math.min(4, dirs.length));
+		var workerCount:Int = 1;
 
 		var parseAndCacheWeek:String->Void = function(wkPath:String):Void
 		{
@@ -213,6 +217,9 @@ class WeekData {
 
 	public static function reloadWeekFiles(isStoryMode:Null<Bool> = false)
 	{
+		if (!weeksDirty && _lastLoadedStoryMode == isStoryMode && weeksList.length > 0)
+			return;
+
 		weeksList = [];
 		weeksLoaded.clear();
 		#if MODS_ALLOWED
@@ -280,6 +287,8 @@ class WeekData {
 			}
 		}
 		#end
+		weeksDirty = false;
+		_lastLoadedStoryMode = isStoryMode;
 	}
 
 	private static function addWeek(weekToCheck:String, path:String, directory:String, i:Int, originalLength:Int)

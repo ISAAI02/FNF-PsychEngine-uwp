@@ -212,6 +212,8 @@ class FreeplayState extends MusicBeatState
 	}
 	#end
 
+	private var _alphabetBatchIdx:Int = 0;
+
 	override function create()
 	{
 		#if winrt
@@ -222,6 +224,7 @@ class FreeplayState extends MusicBeatState
 		_instanceIconGen = _iconGen;
 		#end
 		#end
+		_alphabetBatchIdx = 0;
 		Paths.clearStoredMemory();
 		
 		persistentUpdate = persistentDraw = true;
@@ -627,8 +630,41 @@ class FreeplayState extends MusicBeatState
 			FlxG.sound.play(Paths.sound('scrollMenu'));
 		}
 
+		batchCreateAlphabets(5);
 		updateTexts(elapsed);
 		super.update(elapsed);
+	}
+
+	private function batchCreateAlphabets(maxPerFrame:Int = 5):Void
+	{
+		if (songs == null || songs.length == 0)
+			return;
+
+		var created:Int = 0;
+		var winMin:Int = Std.int(Math.max(0, curSelected - 10));
+		var winMax:Int = Std.int(Math.min(songs.length, curSelected + 11));
+		for (i in winMin...winMax)
+		{
+			if (songTextSlots[i] == null)
+			{
+				ensureSongRowCreated(i);
+				created++;
+				if (created >= maxPerFrame)
+					return;
+			}
+		}
+
+		while (_alphabetBatchIdx < songs.length)
+		{
+			var idx:Int = _alphabetBatchIdx++;
+			if (songTextSlots[idx] == null)
+			{
+				ensureSongRowCreated(idx);
+				created++;
+				if (created >= maxPerFrame)
+					return;
+			}
+		}
 	}
 	
 	function getVocalFromCharacter(char:String)

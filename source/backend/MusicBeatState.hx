@@ -164,11 +164,20 @@ class MusicBeatState extends FlxState
 		if(nextState == null)
 			nextState = FlxG.state;
 
+		final leavingPlayState:Bool = (nextState != FlxG.state && Std.isOfType(FlxG.state, states.PlayState));
 		var trans:CustomFadeTransition = new CustomFadeTransition(0.5, false);
 		if(nextState == FlxG.state)
 			trans.finishCallbackInstance = function() FlxG.resetState();
 		else
-			trans.finishCallbackInstance = function() FlxG.switchState(nextState);
+			trans.finishCallbackInstance = function()
+			{
+				if (leavingPlayState)
+				{
+					Paths.clearStoredMemory();
+					Paths.clearUnusedMemory(true);
+				}
+				FlxG.switchState(nextState);
+			};
 
 		CustomFadeTransition.finishCallback = trans.finishCallbackInstance;
 		FlxG.state.openSubState(trans);
