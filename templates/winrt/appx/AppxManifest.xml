@@ -122,7 +122,6 @@
     <Capability Name="internetClient" />
     <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="removableStorage" />
-    <rescap:Capability Name="expandedResources" />
     <rescap:Capability Name="broadFileSystemAccess" />
   </Capabilities>
 </Package>

@@ -259,6 +259,10 @@ class LoadingState extends MusicBeatState
 					}
 					else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
 				}
+				else if (!finishedLoading)
+				{
+					pumpPendingBitmapsToGPU(2);
+				}
 				final rawLoadPct:Float = (!initialThreadCompleted && loadMax <= 0) ? 0.0 : ((loadMax > 0) ? (loaded / loadMax) : 1.0);
 				#if winrt
 				intendedPercent = hadUsbSongSyncThisLoad ? (0.70 + 0.30 * rawLoadPct) : rawLoadPct;
@@ -525,7 +529,6 @@ class LoadingState extends MusicBeatState
 	static var initialThreadCompleted:Bool = true;
 	static var dontPreloadDefaultVoices:Bool = false;
 	static var charPrepMutex:Mutex = null;
-	static var _prepGen:Int = 0;
 	static function _startPool()
 	{
 		if (threadPool != null) return;
@@ -577,7 +580,6 @@ class LoadingState extends MusicBeatState
 	{
 		if(PlayState.SONG == null)
 		{
-			_prepGen++;
 			imagesToPrepare = [];
 			soundsToPrepare = [];
 			musicToPrepare = [];
@@ -594,11 +596,9 @@ class LoadingState extends MusicBeatState
 		}
 
 		#if winrt
-		StorageUtil.setUSBKeepAliveMode(2);
 		var targets = collectActiveModsAndSongs();
 		if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
 		{
-			_prepGen++;
 			var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
 			imagesToPrepare = [];
 			soundsToPrepare = [];
@@ -625,7 +625,6 @@ class LoadingState extends MusicBeatState
 	{
 		if (PlayState.SONG == null)
 		{
-			_prepGen++;
 			initialThreadCompleted = true;
 			return;
 		}
@@ -635,10 +634,7 @@ class LoadingState extends MusicBeatState
 		soundsToPrepare = [];
 		musicToPrepare = [];
 		songsToPrepare = [];
-		loaded = 0;
-		loadMax = 0;
 
-		final myGen:Int = ++_prepGen;
 		initialThreadCompleted = false;
 		var prepMutex:Mutex = new Mutex();
 		charPrepMutex = prepMutex;
@@ -646,13 +642,11 @@ class LoadingState extends MusicBeatState
 		var threadsMax:Int = 0;
 		function completedThread()
 		{
-			if (myGen != _prepGen)
-				return;
 			prepMutex.acquire();
 			threadsCompleted++;
 			var allDone:Bool = (threadsCompleted == threadsMax);
 			prepMutex.release();
-			if(allDone && myGen == _prepGen)
+			if(allDone)
 			{
 				clearInvalids();
 				startThreads();
@@ -663,13 +657,6 @@ class LoadingState extends MusicBeatState
 		var song:SwagSong = PlayState.SONG;
 		var folder:String = Paths.formatToSongPath(Song.loadedSongName);
 		new Future<Bool>(() -> {
-			if (myGen != _prepGen)
-				return false;
-			#if (winrt && MODS_ALLOWED)
-			Paths.preindexActiveModAssets();
-			#end
-			if (myGen != _prepGen)
-				return false;
 			// LOAD NOTE IMAGE
 			var noteSkin:String = Note.defaultNoteSkin;
 			if(PlayState.SONG.arrowSkin != null && PlayState.SONG.arrowSkin.length > 1) noteSkin = PlayState.SONG.arrowSkin;
@@ -726,8 +713,6 @@ class LoadingState extends MusicBeatState
 			return true;
 		}, isIntrusive)
 		.then((_) -> new Future<Bool>(() -> {
-			if (myGen != _prepGen)
-				return false;
 			if (song.stage == null || song.stage.length < 1)
 				song.stage = StageData.vanillaSongStage(folder);
 
@@ -841,7 +826,7 @@ class LoadingState extends MusicBeatState
 				});
 			}
 
-			if(threadsMax == 0 && myGen == _prepGen)
+			if(threadsMax == 0)
 			{
 				clearInvalids();
 				startThreads();
@@ -1097,10 +1082,6 @@ class LoadingState extends MusicBeatState
 			}
 			else
 			{
-				mutex.acquire();
-				if (!Paths.localTrackedAssets.contains(requestKey))
-					Paths.localTrackedAssets.push(requestKey);
-				mutex.release();
 				return existingGraphic.bitmap;
 			}
 		}

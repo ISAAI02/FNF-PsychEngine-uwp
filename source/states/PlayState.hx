@@ -304,8 +304,7 @@ class PlayState extends MusicBeatState
 		PauseSubState.songName = null; //Reset to default
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
 		HapticUtil.resetNoteHits();
-		#if (winrt && MODS_ALLOWED) Paths.preindexActiveModAssets(); #end
-		#if winrt StorageUtil.setUSBKeepAliveMode(2); #end
+		#if (winrt && MODS_ALLOWED) Paths.preindexActiveModVideos(); #end
 		#if (winrt && VIDEOS_ALLOWED && hxvlc) hxvlc.openfl.Video.prewarmUwpResources(); #end
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
@@ -3335,9 +3334,6 @@ class PlayState extends MusicBeatState
 	}
 
 	override function destroy() {
-		#if winrt
-		StorageUtil.setUSBKeepAliveMode(1);
-		#end
 		isExiting = true;
 		shutdownThread = true;
 		if (FlxG.sound.music != null)
@@ -3399,8 +3395,6 @@ class PlayState extends MusicBeatState
 		shutdownThread = true;
 		FlxG.signals.preUpdate.remove(checkForResync);
 		super.destroy();
-		Paths.clearStoredMemory();
-		Paths.clearUnusedMemory(true);
 	}
 
 	var lastStepHit:Int = -1;

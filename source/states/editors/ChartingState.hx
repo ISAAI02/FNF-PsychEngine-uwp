@@ -3423,11 +3423,11 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 						var path:String = 'backups/$autosaveName';
 						state.close();
 
-						if(Paths.fastExists(path))
+						if(FileSystem.exists(path))
 						{
 							try
 							{
-								var loadedChart:SwagSong = Song.parseJSON(Paths.getCachedText(path), autosaveName, null);
+								var loadedChart:SwagSong = Song.parseJSON(File.getContent(path), autosaveName, null);
 								if(loadedChart == null || !Reflect.hasField(loadedChart, '__original_path'))
 								{
 									showOutput('Error: File loaded is not a valid Psych Engine autosave.', true);
@@ -3440,7 +3440,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	
 								var func:Void->Void = function()
 								{
-									Song.chartPath = Paths.fastExists(originalPath) ? originalPath : null;
+									Song.chartPath = FileSystem.exists(originalPath) ? originalPath : null;
 									loadChart(loadedChart);
 									reloadNotesDropdowns();
 									prepareReload();
@@ -3771,7 +3771,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 										var chartToFind:String = parentFolder + songName + diffPostfix + '.json';
 										if(Paths.fastExists(chartToFind))
 										{
-											var diffChart:SwagSong = Song.parseJSON(Paths.getCachedText(chartToFind), songName + diffPostfix);
+											var diffChart:SwagSong = Song.parseJSON(File.getContent(chartToFind), songName + diffPostfix);
 											if(diffChart != null)
 											{
 												var subpack:VSlicePackage = VSlice.export(diffChart);
@@ -3791,7 +3791,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 									var chartToFind:String = parentFolder + 'events.json';
 									if(Paths.fastExists(chartToFind))
 									{
-										var eventsChart:SwagSong = Song.parseJSON(Paths.getCachedText(chartToFind), 'events');
+										var eventsChart:SwagSong = Song.parseJSON(File.getContent(chartToFind), 'events');
 										if(eventsChart != null)
 										{
 											var subpack:VSlicePackage = VSlice.export(eventsChart);
@@ -4890,7 +4890,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			{
 				var path:String = Paths.getPath('characters/' + char + '.json', TEXT);
 				#if MODS_ALLOWED
-				var unparsedJson = Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path);
+				var unparsedJson = File.getContent(path);
 				#else
 				var unparsedJson = Assets.getText(path);
 				#end
@@ -4904,13 +4904,12 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var overwriteSavedSomething:Bool = false;
 	function overwriteCheck(savePath:String, overwriteName:String, saveData:String, continueFunc:Void->Void = null, ?continueOnCancel:Bool = false)
 	{
-		if(Paths.fastExists(savePath))
+		if(FileSystem.exists(savePath))
 		{
 			openSubState(new Prompt('Overwrite: "$overwriteName"?', function()
 			{
 				overwriteSavedSomething = true;
 				File.saveContent(savePath, saveData);
-				Paths.noteModPathChanged(savePath, true, false);
 				if(continueFunc != null) continueFunc();
 			},
 			continueOnCancel ? (function() if(continueFunc != null) continueFunc()) : null));
@@ -4919,7 +4918,6 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		{
 			overwriteSavedSomething = true;
 			File.saveContent(savePath, saveData);
-			Paths.noteModPathChanged(savePath, true, false);
 			if(continueFunc != null) continueFunc();
 		}
 	}

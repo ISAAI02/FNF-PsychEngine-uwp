@@ -159,19 +159,7 @@ class Paths
 					//trace('gfx added to the list successfully!');
 				}
 			}
-			catch(e:Dynamic) {}
-
-			try
-			{
-				var atlasObj:Dynamic = Reflect.getProperty(spr, 'atlas');
-				if(atlasObj != null)
-				{
-					var atlasGfx:FlxGraphic = Reflect.getProperty(atlasObj, 'graphic');
-					if(atlasGfx != null)
-						protectedGfx.push(atlasGfx);
-				}
-			}
-			catch(e:Dynamic) {}
+			//catch(haxe.Exception) {}
 		}
 
 		for (member in FlxG.state.members)
@@ -701,7 +689,6 @@ class Paths
 	private static var _modDirChildSeen:Map<String, Map<String, Bool>> = new Map();
 	private static var _modTextCache:Map<String, String> = new Map();
 	private static var _loadedDiskFonts:Map<String, String> = new Map();
-	private static var _preindexedModRoots:Map<String, Bool> = new Map();
 
 	private static function addModChildLeafLocked(parentLower:String, leaf:String):Void
 	{
@@ -730,18 +717,9 @@ class Paths
 	{
 		if (_indexedModDirsLower.exists(dirLower))
 			return;
-		#if (sys && target.threaded) _cacheMutex.release(); #end
-		var raw:String = '';
-		try {
-			raw = StorageUtil.listDirEntriesFromApp(dirActual);
-		} catch (e:Dynamic) {
-			raw = '';
-		}
-		#if (sys && target.threaded) _cacheMutex.acquire(); #end
-		if (_indexedModDirsLower.exists(dirLower))
-			return;
 		if (!_modDirsLower.exists(dirLower))
 			_modDirsLower.set(dirLower, []);
+		var raw:String = StorageUtil.listDirEntriesFromApp(dirActual);
 		if (raw != null && raw.length > 0)
 		{
 			for (entryLine in raw.split('\n'))
@@ -830,7 +808,6 @@ class Paths
 		_modDirChildSeen.clear();
 		_modTextCache.clear();
 		_loadedDiskFonts.clear();
-		_preindexedModRoots.clear();
 		_modRootActual = '';
 		_modRootLower = '';
 		_modRamReady = false;
@@ -1048,7 +1025,6 @@ class Paths
 			else
 			{
 				_modFilesLower.set(lower, true);
-				_modTextCache.remove(lower);
 			}
 			var slashIdx:Int = norm.lastIndexOf('/');
 			if (slashIdx > 0)
@@ -1093,54 +1069,21 @@ class Paths
 		#end
 	}
 
-	public static function preindexActiveModAssets():Void
+	public static function preindexActiveModVideos():Void
 	{
 		#if (winrt && MODS_ALLOWED)
 		if (!_modRamReady)
 			return;
 		try
 		{
-			var candidates:Array<String> = [];
 			if (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-				candidates.push(mods(Mods.currentModDirectory));
+				readDirectory(mods(Mods.currentModDirectory + '/videos'));
 			for (mod in Mods.getGlobalMods())
-				candidates.push(mods(mod));
-			candidates.push(mods());
-
-			var rootsToIndex:Array<String> = [];
-			var seenLower:Map<String, Bool> = new Map();
-			#if (sys && target.threaded) _cacheMutex.acquire(); #end
-			for (root in candidates)
-			{
-				if (root == null || root.length == 0) continue;
-				var cleanRoot:String = haxe.io.Path.removeTrailingSlashes(root.replace('\\', '/'));
-				if (cleanRoot.length == 0) continue;
-				var rootLower:String = cleanRoot.toLowerCase();
-				if (seenLower.exists(rootLower) || _preindexedModRoots.exists(rootLower))
-					continue;
-				seenLower.set(rootLower, true);
-				rootsToIndex.push(cleanRoot);
-			}
-			#if (sys && target.threaded) _cacheMutex.release(); #end
-
-			if (rootsToIndex.length == 0)
-				return;
-
-			StorageUtil.preindexModRootsParallel(rootsToIndex);
-			drainPendingModRamEntries();
-
-			#if (sys && target.threaded) _cacheMutex.acquire(); #end
-			for (cleanRoot in rootsToIndex)
-				_preindexedModRoots.set(cleanRoot.toLowerCase(), true);
-			#if (sys && target.threaded) _cacheMutex.release(); #end
+				readDirectory(mods(mod + '/videos'));
+			readDirectory(mods('videos'));
 		}
 		catch (e:Dynamic) {}
 		#end
-	}
-
-	public static function preindexActiveModVideos():Void
-	{
-		preindexActiveModAssets();
 	}
 
 	public static function fastIsDirectory(path:String):Bool
@@ -1191,7 +1134,7 @@ class Paths
 			#if (sys && target.threaded) _cacheMutex.release(); #end
 
 			var content:String = File.getContent(path);
-			if (content != null && content.length <= 2097152)
+			if (content != null && content.length <= 524288)
 			{
 				#if (sys && target.threaded) _cacheMutex.acquire(); #end
 				_modTextCache.set(lower, content);
@@ -1216,8 +1159,6 @@ class Paths
 	#if flxanimate
 	public static function loadAnimateAtlas(spr:FlxAnimate, folderOrImg:Dynamic, spriteJson:Dynamic = null, animationJson:Dynamic = null)
 	{
-		if(spr == null || folderOrImg == null) return;
-
 		var changedAnimJson = false;
 		var changedAtlasJson = false;
 		var changedImage = false;
@@ -1225,34 +1166,13 @@ class Paths
 		if(spriteJson != null)
 		{
 			changedAtlasJson = true;
-			if((spriteJson is String))
-			{
-				var sPath:String = cast(spriteJson, String).trim();
-				var lowerS:String = sPath.toLowerCase();
-				if(lowerS.endsWith('.json') || lowerS.endsWith('.xml'))
-				{
-					if(fastModOrDiskExists(sPath))
-						spriteJson = getCachedText(sPath);
-					else if(OpenFlAssets.exists(sPath, TEXT))
-						spriteJson = Assets.getText(sPath);
-				}
-			}
+			spriteJson = File.getContent(spriteJson);
 		}
 
 		if(animationJson != null) 
 		{
 			changedAnimJson = true;
-			if((animationJson is String))
-			{
-				var aPath:String = cast(animationJson, String).trim();
-				if(aPath.toLowerCase().endsWith('.json'))
-				{
-					if(fastModOrDiskExists(aPath))
-						animationJson = getCachedText(aPath);
-					else if(OpenFlAssets.exists(aPath, TEXT))
-						animationJson = Assets.getText(aPath);
-				}
-			}
+			animationJson = File.getContent(animationJson);
 		}
 
 		// is folder or image path
@@ -1303,8 +1223,7 @@ class Paths
 		//trace(folderOrImg);
 		//trace(spriteJson);
 		//trace(animationJson);
-		if(folderOrImg != null && spriteJson != null)
-			spr.loadAtlasEx(folderOrImg, spriteJson, animationJson);
+		spr.loadAtlasEx(folderOrImg, spriteJson, animationJson);
 	}
 	#end
 

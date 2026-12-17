@@ -2095,14 +2095,14 @@ if (Test-Path $winrtSetupBat) {
 $sdlRwopsC = Join-Path $limeRoot "project\lib\sdl\src\file\SDL_rwops.c"
 if (Test-Path $sdlRwopsC) {
     $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
-    if ($rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP") -and -not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V4")) {
+    if ($rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP") -and -not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V3")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/file/SDL_rwops.c"
-            Write-Host "[Reset] Restored clean SDL_rwops.c from git before applying V4 patch"
+            Write-Host "[Reset] Restored clean SDL_rwops.c from git before applying V3 patch"
             $rwText = [System.IO.File]::ReadAllText($sdlRwopsC)
         }
     }
-    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V4")) {
+    if (-not $rwText.Contains("PSYCH_UWP_RWOPS_FROMAPP_V3")) {
         $winrtRwHelper = @'
 #ifdef __WINRT__
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2117,7 +2117,7 @@ if (Test-Path $sdlRwopsC) {
 
 extern void* (*g_psych_uwp_broker_open_fn)(const wchar_t*, unsigned long, unsigned long, unsigned long);
 
-/* PSYCH_UWP_RWOPS_FROMAPP_V4 */
+/* PSYCH_UWP_RWOPS_FROMAPP_V3 */
 static FILE *
 winrt_open_fromapp_fp(const char *file, const char *mode)
 {
@@ -2132,8 +2132,6 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
     DWORD disp = OPEN_EXISTING;
     int osfFlags = _O_RDONLY;
     int hasW = 0, hasA = 0, hasPlus = 0, hasB = 0;
-    int isReadOnly = 0;
-    int isDriveAbs = 0;
     CREATEFILE2_EXTENDED_PARAMETERS ext;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     int fd = -1;
@@ -2147,27 +2145,14 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
         return NULL;
     }
 
+    fopen_s(&fp, file, mode);
+    if (fp != NULL) {
+        return fp;
+    }
+
     mlen = MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16);
     if (mlen <= 0) {
         return NULL;
-    }
-    for (i = 0; wmode[i] != 0; ++i) {
-        if (wmode[i] == L'w') hasW = 1;
-        else if (wmode[i] == L'a') hasA = 1;
-        else if (wmode[i] == L'+') hasPlus = 1;
-        else if (wmode[i] == L'b') hasB = 1;
-    }
-    isReadOnly = (!hasW && !hasA && !hasPlus);
-    isDriveAbs = (file[0] != 0 && file[1] == ':' && (file[2] == '\\' || file[2] == '/'));
-
-    if (!isReadOnly || !isDriveAbs) {
-        fopen_s(&fp, file, mode);
-        if (fp != NULL) {
-            if (isReadOnly) {
-                setvbuf(fp, NULL, _IOFBF, 262144);
-            }
-            return fp;
-        }
     }
 
     wlen = MultiByteToWideChar(CP_UTF8, 0, file, -1, NULL, 0);
@@ -2187,18 +2172,19 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
         }
     }
 
-    if (!isReadOnly || !isDriveAbs) {
-        if (_wfopen_s(&fp, wpath, wmode) == 0 && fp != NULL) {
-            if (wpath != stackPath) {
-                SDL_free(wpath);
-            }
-            if (isReadOnly) {
-                setvbuf(fp, NULL, _IOFBF, 262144);
-            }
-            return fp;
+    if (_wfopen_s(&fp, wpath, wmode) == 0 && fp != NULL) {
+        if (wpath != stackPath) {
+            SDL_free(wpath);
         }
+        return fp;
     }
 
+    for (i = 0; wmode[i] != 0; ++i) {
+        if (wmode[i] == L'w') hasW = 1;
+        else if (wmode[i] == L'a') hasA = 1;
+        else if (wmode[i] == L'+') hasPlus = 1;
+        else if (wmode[i] == L'b') hasB = 1;
+    }
     if (hasW) {
         access = hasPlus ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_WRITE;
         disp = CREATE_ALWAYS;
@@ -2229,23 +2215,11 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
     if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != NULL) {
         hFile = (HANDLE)g_psych_uwp_broker_open_fn(wpath, (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
     }
-    if (hFile == INVALID_HANDLE_VALUE) {
-        if (isReadOnly && isDriveAbs) {
-            if (_wfopen_s(&fp, wpath, wmode) == 0 && fp != NULL) {
-                if (wpath != stackPath) {
-                    SDL_free(wpath);
-                }
-                setvbuf(fp, NULL, _IOFBF, 262144);
-                return fp;
-            }
-        }
-        if (wpath != stackPath) {
-            SDL_free(wpath);
-        }
-        return NULL;
-    }
     if (wpath != stackPath) {
         SDL_free(wpath);
+    }
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return NULL;
     }
 
     fd = _open_osfhandle((intptr_t)hFile, osfFlags);
@@ -2258,8 +2232,8 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
         _close(fd);
         return NULL;
     }
-    if (isReadOnly) {
-        setvbuf(fp, NULL, _IOFBF, 262144);
+    if (!hasW && !hasA && !hasPlus) {
+        setvbuf(fp, NULL, _IOFBF, 65536);
     }
     return fp;
 }
@@ -2278,25 +2252,25 @@ winrt_open_fromapp_fp(const char *file, const char *mode)
         }
         $rwText = [regex]::Replace($rwText, $oldWinrtOpen, $newWinrtOpen, 1)
         [System.IO.File]::WriteAllText($sdlRwopsC, $rwText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlRwopsC -> enabled Direct-USB CreateFile2FromAppW + broker fallback + 256KB buffer in SDL_RWFromFile"
+        Write-Host "[Patched] $sdlRwopsC -> enabled Direct-USB CreateFile2FromAppW + broker fallback + 64KB buffer in SDL_RWFromFile"
     }
 }
 
 # 8c. Patch Lime SDLSystem.cpp on WinRT:
 #     lime::fopen() uses _wfopen() inside #ifdef HX_WINDOWS, which affects HX_WINRT too!
-#     Route lime::fopen() through lime_winrt_wfopen_fromapp (CreateFile2FromAppW + broker fallback + 256KB buffer)
+#     Route lime::fopen() through lime_winrt_wfopen_fromapp (CreateFile2FromAppW + broker fallback + 64KB buffer)
 #     and define the shared g_psych_uwp_broker_open_fn hook inside liblime-19.lib.
 $sdlSystemCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLSystem.cpp"
 if (Test-Path $sdlSystemCpp) {
     $sysLimeText = [System.IO.File]::ReadAllText($sdlSystemCpp)
-    if ($sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP") -and -not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V3")) {
+    if ($sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP") -and -not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V2")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLSystem.cpp"
-            Write-Host "[Reset] Restored clean SDLSystem.cpp from git before applying V3 patch"
+            Write-Host "[Reset] Restored clean SDLSystem.cpp from git before applying V2 patch"
             $sysLimeText = [System.IO.File]::ReadAllText($sdlSystemCpp)
         }
     }
-    if (-not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V3")) {
+    if (-not $sysLimeText.Contains("PSYCH_UWP_SDLSYSTEM_FROMAPP_V2")) {
         $sysLimeAnchor = '#include <system/System.h>'
         if (-not $sysLimeText.Contains($sysLimeAnchor)) {
             throw "Could not locate #include <system/System.h> in $sdlSystemCpp"
@@ -2317,10 +2291,17 @@ typedef void* (*PsychUwpBrokerOpenHandleFn)(const wchar_t*, unsigned long, unsig
 PsychUwpBrokerOpenHandleFn g_psych_uwp_broker_open_fn = nullptr;
 }
 
-/* PSYCH_UWP_SDLSYSTEM_FROMAPP_V3 */
+/* PSYCH_UWP_SDLSYSTEM_FROMAPP_V2 */
 static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmode)
 {
     if (!wpath || !*wpath || !wmode || !*wmode) return NULL;
+    FILE* fp = ::_wfopen(wpath, wmode);
+    if (fp != NULL) return fp;
+
+    std::wstring norm(wpath);
+    for (size_t i = 0; i < norm.size(); ++i) {
+        if (norm[i] == L'/') norm[i] = L'\\';
+    }
 
     DWORD access = GENERIC_READ;
     DWORD disp = OPEN_EXISTING;
@@ -2347,21 +2328,6 @@ static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmod
     }
     osfFlags |= (hasB ? _O_BINARY : _O_TEXT);
 
-    const bool isReadOnly = (!hasW && !hasA && !hasPlus);
-    const bool isDriveAbs = (wpath[0] != 0 && wpath[1] == L':' && (wpath[2] == L'\\' || wpath[2] == L'/'));
-    if (!isReadOnly || !isDriveAbs) {
-        FILE* fpLocal = ::_wfopen(wpath, wmode);
-        if (fpLocal != NULL) {
-            if (isReadOnly) setvbuf(fpLocal, NULL, _IOFBF, 262144);
-            return fpLocal;
-        }
-    }
-
-    std::wstring norm(wpath);
-    for (size_t i = 0; i < norm.size(); ++i) {
-        if (norm[i] == L'/') norm[i] = L'\\';
-    }
-
     CREATEFILE2_EXTENDED_PARAMETERS ext = {};
     ext.dwSize = sizeof(ext);
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
@@ -2382,13 +2348,6 @@ static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmod
         hFile = (HANDLE)g_psych_uwp_broker_open_fn(norm.c_str(), (unsigned long)access, (unsigned long)FILE_SHARE_READ, (unsigned long)disp);
     }
     if (hFile == INVALID_HANDLE_VALUE) {
-        if (isReadOnly && isDriveAbs) {
-            FILE* fpFallback = ::_wfopen(wpath, wmode);
-            if (fpFallback != NULL) {
-                setvbuf(fpFallback, NULL, _IOFBF, 262144);
-                return fpFallback;
-            }
-        }
         return NULL;
     }
 
@@ -2397,13 +2356,13 @@ static FILE* lime_winrt_wfopen_fromapp(const wchar_t* wpath, const wchar_t* wmod
         CloseHandle(hFile);
         return NULL;
     }
-    FILE* fp = _wfdopen(fd, wmode);
+    fp = _wfdopen(fd, wmode);
     if (!fp) {
         _close(fd);
         return NULL;
     }
-    if (isReadOnly) {
-        setvbuf(fp, NULL, _IOFBF, 262144);
+    if (!hasW && !hasA && !hasPlus) {
+        setvbuf(fp, NULL, _IOFBF, 65536);
     }
     return fp;
 }

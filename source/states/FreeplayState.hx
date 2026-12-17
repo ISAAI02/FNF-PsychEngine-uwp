@@ -218,7 +218,6 @@ class FreeplayState extends MusicBeatState
 	{
 		#if winrt
 		StorageUtil.ensureUSBModsReadyBlocking();
-		StorageUtil.triggerUSBKeepAlivePulse();
 		#if target.threaded
 		clearIconAsyncQueues();
 		_instanceIconGen = _iconGen;

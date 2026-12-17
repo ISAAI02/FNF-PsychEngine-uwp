@@ -40,10 +40,6 @@ class MainMenuState extends MusicBeatState
 	static var showOutdatedWarning:Bool = true;
 	override function create()
 	{
-		#if winrt
-		StorageUtil.pollBackgroundUSBModsReady();
-		StorageUtil.setUSBKeepAliveMode(1);
-		#end
 		super.create();
 
 		#if MODS_ALLOWED
@@ -294,14 +290,6 @@ class MainMenuState extends MusicBeatState
 						option = rightOption;
 						item = rightItem;
 				}
-
-				#if winrt
-				if (option == 'freeplay' || option == 'story_mode')
-				{
-					StorageUtil.triggerUSBKeepAlivePulse();
-					backend.WeekData.prewarmWeekFilesAsync();
-				}
-				#end
 
 				FlxFlicker.flicker(item, 1, 0.06, false, false, function(flick:FlxFlicker)
 				{
