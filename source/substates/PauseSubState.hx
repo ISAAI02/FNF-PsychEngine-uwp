@@ -140,7 +140,19 @@ class PauseSubState extends MusicBeatSubstate
 		add(missingText);
 
 		regenMenu();
-		cameras = [FlxG.cameras.list[FlxG.cameras.list.length - 1]];
+		var pauseCam:FlxCamera = FlxG.cameras.list[FlxG.cameras.list.length - 1];
+		var camIdx:Int = FlxG.cameras.list.length - 1;
+		while (camIdx >= 0)
+		{
+			var cand:FlxCamera = FlxG.cameras.list[camIdx];
+			if (cand != null && cand.visible && (cand.flashSprite == null || cand.flashSprite.visible))
+			{
+				pauseCam = cand;
+				break;
+			}
+			camIdx--;
+		}
+		cameras = [pauseCam];
 
 		super.create();
 	}
