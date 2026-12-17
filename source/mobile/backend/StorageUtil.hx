@@ -3192,6 +3192,7 @@ static void PreindexModRootsParallel(const char* rootsJoinedUtf8)
 	workers.reserve(kWorkers);
 	for (size_t w = 0; w < kWorkers; ++w) {
 		workers.emplace_back([&]() {
+			RoInitialize(RO_INIT_MULTITHREADED);
 			std::vector<LocalIndexItem> localBatch;
 			localBatch.reserve(64);
 			for (;;) {
@@ -3406,21 +3407,24 @@ class StorageUtil
 		if (cleaned.length == 0)
 			return;
 		final joined:String = cleaned.join('\n');
-		untyped __cpp__('psych_uwp_usb::PreindexModRootsParallel({0}.utf8_str())', joined);
+		untyped __cpp__('std::string _rootsCopy({0}.utf8_str()); hx::EnterGCFreeZone(); psych_uwp_usb::PreindexModRootsParallel(_rootsCopy.c_str()); hx::ExitGCFreeZone();', joined);
 	}
 
 	public static function listDirEntriesFromApp(dirPath:String):String
 	{
 		if (dirPath == null || dirPath.length == 0)
 			return '';
-		return untyped __cpp__('::String(psych_uwp_usb::ListDirTypedFromAppJoined({0}.utf8_str()).c_str())', dirPath);
+		var out:String = '';
+		untyped __cpp__('std::string _dirCopy({0}.utf8_str()); hx::EnterGCFreeZone(); std::string _res = psych_uwp_usb::ListDirTypedFromAppJoined(_dirCopy.c_str()); hx::ExitGCFreeZone(); {1} = ::String(_res.c_str());', dirPath, out);
+		return out;
 	}
 
 	public static function safeReadDirectoryWin32(dirPath:String):Array<String>
 	{
 		if (dirPath == null || dirPath.length == 0)
 			return [];
-		final raw:String = untyped __cpp__('::String(psych_uwp_usb::SafeReadDirWin32Joined({0}.utf8_str()).c_str())', dirPath);
+		var raw:String = '';
+		untyped __cpp__('std::string _dirCopy({0}.utf8_str()); hx::EnterGCFreeZone(); std::string _res = psych_uwp_usb::SafeReadDirWin32Joined(_dirCopy.c_str()); hx::ExitGCFreeZone(); {1} = ::String(_res.c_str());', dirPath, raw);
 		if (raw == null || raw.length == 0)
 			return [];
 		return raw.split('\n');

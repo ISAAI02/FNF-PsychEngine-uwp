@@ -639,7 +639,6 @@ class LoadingState extends MusicBeatState
 		loadMax = 0;
 
 		final myGen:Int = ++_prepGen;
-		final runAsync:Bool = #if (SHOW_LOADING_SCREEN && target.threaded) true #else isIntrusive #end;
 		initialThreadCompleted = false;
 		var prepMutex:Mutex = new Mutex();
 		charPrepMutex = prepMutex;
@@ -725,7 +724,7 @@ class LoadingState extends MusicBeatState
 			}
 			catch(e:Dynamic) {}
 			return true;
-		}, runAsync)
+		}, isIntrusive)
 		.then((_) -> new Future<Bool>(() -> {
 			if (myGen != _prepGen)
 				return false;
@@ -849,7 +848,7 @@ class LoadingState extends MusicBeatState
 				initialThreadCompleted = true;
 			}
 			return true;
-		}, runAsync))
+		}, isIntrusive))
 		.onError((err:Dynamic) -> {
 			trace('ERROR! while preparing song: $err');
 		});

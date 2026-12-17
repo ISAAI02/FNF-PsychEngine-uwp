@@ -3399,6 +3399,8 @@ class PlayState extends MusicBeatState
 		shutdownThread = true;
 		FlxG.signals.preUpdate.remove(checkForResync);
 		super.destroy();
+		Paths.clearStoredMemory();
+		Paths.clearUnusedMemory(true);
 	}
 
 	var lastStepHit:Int = -1;
